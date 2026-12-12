@@ -18,12 +18,12 @@ import isaaclab.utils.math as math_utils
 from forgis.assets.gears import GEAR_KITS, GEAR_SIZES, GearSize, compute_sun_gear_scene_layout
 from forgis.assets.ur12e_cell import (
     CARRIER_XY_RADIUS_M,
-    FALLBACK_WRIST_TO_TCP_Z_M,
     PLATEAU_TOP_Z,
     TABLE_CENTER_XY,
     TCP_HEIGHT_OVER_TABLE_M,
     TOP_DOWN_WRIST_QUAT_XYZW,
     UR12E_ARM_JOINT_NAMES,
+    WRIST_TO_TCP_Z_M,
 )
 
 if TYPE_CHECKING:
@@ -130,8 +130,11 @@ class SunGearSceneSetter(ManagerTermBase):
         # For fixed-base articulations, body_link_jacobian_w omits the root link
         self.jacobi_body_idx: int = self.eef_body_idx - 1 if self.robot.is_fixed_base else self.eef_body_idx
 
-        pad_ids, _ = self.robot.find_bodies([".*inner_finger_pad.*"])
-        self.pad_body_indices: list[int] = [int(i) for i in pad_ids]
+        self.pad_body_indices: list[int] = [
+            idx
+            for idx, name in enumerate(self.robot.body_names)
+            if name in ("left_inner_finger", "right_inner_finger")
+        ]
 
         # Classify Robotiq 2F-140 finger joints by name so joint ordering in USD never matters
         all_joint_ids, all_joint_names = self.robot.find_joints([".*"])
@@ -175,8 +178,8 @@ class SunGearSceneSetter(ManagerTermBase):
             dtype=torch.float32,
         )
         self.target_wrist_quat = torch.tensor(TOP_DOWN_WRIST_QUAT_XYZW, device=env.device, dtype=torch.float32)
-        self.fallback_tcp_offset_local = torch.tensor(
-            [0.0, 0.0, FALLBACK_WRIST_TO_TCP_Z_M], device=env.device, dtype=torch.float32
+        self.wrist_to_tcp_local = torch.tensor(
+            [0.0, 0.0, WRIST_TO_TCP_Z_M], device=env.device, dtype=torch.float32
         )
 
         # Expose active kit tracking on env for observations, rewards, and debugging
@@ -186,15 +189,15 @@ class SunGearSceneSetter(ManagerTermBase):
         env._active_gear_sizes = self.active_sizes
 
     def _compute_tcp_pos_w(self, env_ids: torch.Tensor) -> torch.Tensor:
-        """Return achieved TCP world position ``(B, 3)`` from the midpoint of the two finger pads."""
-        body_pos_w = self.robot.data.body_pos_w.torch
-        if len(self.pad_body_indices) >= 2:
-            p0 = body_pos_w[env_ids, self.pad_body_indices[0]]
-            p1 = body_pos_w[env_ids, self.pad_body_indices[1]]
-            return 0.5 * (p0 + p1)
-        eef_pos_w = body_pos_w[env_ids, self.eef_body_idx]
+        """Return achieved TCP world position ``(B, 3)`` at the Robotiq 2F-140 rubber pad center.
+
+        In ``Robotiq_2F_140_physics_edit.usd``, ``left_inner_finger`` / ``right_inner_finger`` body
+        origins sit at the proximal knuckle (~25 mm below ``wrist_3_link``), while the actual rubber
+        grasping pads sit at ``+0.215 m`` along ``wrist_3_link``'s local ``+Z`` axis.
+        """
+        eef_pos_w = self.robot.data.body_pos_w.torch[env_ids, self.eef_body_idx]
         eef_quat_w = self.robot.data.body_quat_w.torch[env_ids, self.eef_body_idx]
-        offset = self.fallback_tcp_offset_local.unsqueeze(0).expand(len(env_ids), -1)
+        offset = self.wrist_to_tcp_local.unsqueeze(0).expand(len(env_ids), -1)
         return eef_pos_w + math_utils.quat_apply(eef_quat_w, offset)
 
     def _solve_tcp_ik(
@@ -262,7 +265,18 @@ class SunGearSceneSetter(ManagerTermBase):
         self,
         env: ManagerBasedEnv,
         env_ids: torch.Tensor | None,
-        **_unused_params,
+        robot_asset_cfg: SceneEntityCfg = SceneEntityCfg("robot"),
+        gears_asset_cfg: SceneEntityCfg = SceneEntityCfg("gears"),
+        sizes: Sequence[GearSize] = GEAR_SIZES,
+        table_center_xy: tuple[float, float] = TABLE_CENTER_XY,
+        table_top_z: float = PLATEAU_TOP_Z,
+        tcp_height_over_table_m: float = TCP_HEIGHT_OVER_TABLE_M,
+        carrier_xy_radius_m: float = CARRIER_XY_RADIUS_M,
+        carrier_yaw_range: tuple[float, float] = (0.0, 0.0),
+        planet_settle_clearance_m: float = 0.0002,
+        max_ik_iterations: int = 40,
+        ik_damping: float = 0.05,
+        ik_max_step_rad: float = 0.25,
     ) -> None:
         if env_ids is None:
             env_ids = torch.arange(env.num_envs, device=env.device, dtype=torch.long)

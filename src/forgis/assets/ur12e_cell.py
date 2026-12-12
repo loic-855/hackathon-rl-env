@@ -71,8 +71,12 @@ TOP_DOWN_WRIST_QUAT_XYZW: tuple[float, float, float, float] = (
     0.0,
     0.0,
 )
-# Fallback wrist_3_link -> finger-pad TCP distance along wrist_3_link +Z [m]
-FALLBACK_WRIST_TO_TCP_Z_M: float = 0.260
+# Measured wrist_3_link -> Robotiq 2F-140 rubber pad grasp center (TCP) along wrist_3_link +Z [m].
+# (In Isaac Sim 6.2 Robotiq_2F_140_physics_edit.usd, pad spans z in [0.146, 0.232] m in wrist_3_link frame;
+# z = 0.215 m places the 16 mm sun gear squarely in the rubber pad, with fingertips at z = 0.232 m
+# clearing seated planets by ~5 mm when TCP is 45 mm over the table.)
+WRIST_TO_TCP_Z_M: float = 0.215
+FALLBACK_WRIST_TO_TCP_Z_M: float = WRIST_TO_TCP_Z_M
 
 UR12E_ARM_JOINT_NAMES: tuple[str, ...] = (
     "shoulder_pan_joint",
@@ -92,9 +96,9 @@ UR12E_INIT_JOINT_POS: dict[str, float] = {
     "wrist_1_joint": -1.8208,
     "wrist_2_joint": -0.5 * math.pi,
     "wrist_3_joint": 0.0,
-    "finger_joint": 0.48,
-    ".*_inner_finger_joint": -0.48,
-    ".*_inner_finger_pad_joint": 0.48,
+    "finger_joint": 0.55,
+    ".*_inner_finger_joint": -0.55,
+    ".*_inner_finger_pad_joint": 0.55,
     ".*_outer_.*_joint": 0.0,
 }
 

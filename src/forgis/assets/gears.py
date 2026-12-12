@@ -105,8 +105,8 @@ GEAR_KITS: dict[GearSize, GearKitSpec] = {
         mass_planet_kg=10.75e-6 * _GEAR_DENSITY_KG_M3,
         mass_sun_kg=10.75e-6 * _GEAR_DENSITY_KG_M3,
         mass_ring_kg=48.13e-6 * _GEAR_DENSITY_KG_M3,
-        hand_grasp_joint_rad=0.495,
-        hand_close_joint_rad=0.555,
+        hand_grasp_joint_rad=0.572,
+        hand_close_joint_rad=0.620,
     ),
     "140mm": GearKitSpec(
         size_key="140mm",
@@ -125,8 +125,8 @@ GEAR_KITS: dict[GearSize, GearKitSpec] = {
         mass_planet_kg=12.65e-6 * _GEAR_DENSITY_KG_M3,
         mass_sun_kg=12.65e-6 * _GEAR_DENSITY_KG_M3,
         mass_ring_kg=64.34e-6 * _GEAR_DENSITY_KG_M3,
-        hand_grasp_joint_rad=0.485,
-        hand_close_joint_rad=0.545,
+        hand_grasp_joint_rad=0.562,
+        hand_close_joint_rad=0.610,
     ),
     "150mm": GearKitSpec(
         size_key="150mm",
@@ -145,8 +145,8 @@ GEAR_KITS: dict[GearSize, GearKitSpec] = {
         mass_planet_kg=16.75e-6 * _GEAR_DENSITY_KG_M3,
         mass_sun_kg=16.75e-6 * _GEAR_DENSITY_KG_M3,
         mass_ring_kg=58.91e-6 * _GEAR_DENSITY_KG_M3,
-        hand_grasp_joint_rad=0.465,
-        hand_close_joint_rad=0.525,
+        hand_grasp_joint_rad=0.541,
+        hand_close_joint_rad=0.590,
     ),
     "160mm": GearKitSpec(
         size_key="160mm",
@@ -165,8 +165,8 @@ GEAR_KITS: dict[GearSize, GearKitSpec] = {
         mass_planet_kg=21.26e-6 * _GEAR_DENSITY_KG_M3,
         mass_sun_kg=21.26e-6 * _GEAR_DENSITY_KG_M3,
         mass_ring_kg=59.87e-6 * _GEAR_DENSITY_KG_M3,
-        hand_grasp_joint_rad=0.445,
-        hand_close_joint_rad=0.505,
+        hand_grasp_joint_rad=0.521,
+        hand_close_joint_rad=0.570,
     ),
 }
 
