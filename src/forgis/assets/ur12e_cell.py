@@ -54,6 +54,26 @@ PLATEAU_POS: tuple[float, float, float] = (
 
 GROUND_PLANE_Z: float = min(BASE_PLATE_BOTTOM_Z, PLATEAU_BOTTOM_Z)  # -0.020 m
 
+# Default sun-gear insertion scene targets (table center, TCP 45 mm over table)
+TABLE_CENTER_XY: tuple[float, float] = (PLATEAU_POS[0], PLATEAU_POS[1])  # (0.0, 1.20)
+TCP_HEIGHT_OVER_TABLE_M: float = 0.045  # 45 mm above plateau top
+TCP_TARGET_POS: tuple[float, float, float] = (
+    TABLE_CENTER_XY[0],
+    TABLE_CENTER_XY[1],
+    PLATEAU_TOP_Z + TCP_HEIGHT_OVER_TABLE_M,  # +0.050 m
+)
+CARRIER_XY_RADIUS_M: float = 0.010  # 10 mm radius disk under TCP
+
+# Top-down wrist_3_link orientation quaternion [x, y, z, w] for UR10e/UR12e + Robotiq 2F-140
+TOP_DOWN_WRIST_QUAT_XYZW: tuple[float, float, float, float] = (
+    math.sqrt(0.5),
+    math.sqrt(0.5),
+    0.0,
+    0.0,
+)
+# Fallback wrist_3_link -> finger-pad TCP distance along wrist_3_link +Z [m]
+FALLBACK_WRIST_TO_TCP_Z_M: float = 0.260
+
 UR12E_ARM_JOINT_NAMES: tuple[str, ...] = (
     "shoulder_pan_joint",
     "shoulder_lift_joint",
@@ -63,17 +83,18 @@ UR12E_ARM_JOINT_NAMES: tuple[str, ...] = (
     "wrist_3_joint",
 )
 
-# Ready pose pointing the Robotiq 2F-140 downward over the +Y plateau.
+# Elbow-up seed posture near the +Y table center (0.0, 1.20, 0.050) pointing straight down,
+# so reset-time differential IK converges quickly and stays elbow-up above the plateau.
 UR12E_INIT_JOINT_POS: dict[str, float] = {
-    "shoulder_pan_joint": 0.5 * math.pi,
-    "shoulder_lift_joint": -0.5 * math.pi,
-    "elbow_joint": 0.5 * math.pi,
-    "wrist_1_joint": -0.5 * math.pi,
+    "shoulder_pan_joint": 1.425,
+    "shoulder_lift_joint": -0.60,
+    "elbow_joint": 0.85,
+    "wrist_1_joint": -1.8208,
     "wrist_2_joint": -0.5 * math.pi,
     "wrist_3_joint": 0.0,
-    "finger_joint": 0.0,
-    ".*_inner_finger_joint": 0.0,
-    ".*_inner_finger_pad_joint": 0.0,
+    "finger_joint": 0.48,
+    ".*_inner_finger_joint": -0.48,
+    ".*_inner_finger_pad_joint": 0.48,
     ".*_outer_.*_joint": 0.0,
 }
 
@@ -86,6 +107,7 @@ def build_ur12e_robotiq_2f140_cfg():
         1300 mm reach, Ø190 mm base, and DH parameters, so this clones Isaac Lab's official
         ``UR10e_ROBOTIQ_GRIPPER_CFG`` (which selects the ``Robotiq_2f_140`` USD variant).
     """
+    from isaaclab.actuators import ImplicitActuatorCfg
     from isaaclab.utils import clone
 
     from isaaclab_assets.robots.universal_robots import UR10e_ROBOTIQ_GRIPPER_CFG
@@ -95,4 +117,15 @@ def build_ur12e_robotiq_2f140_cfg():
     cfg.init_state.pos = ROBOT_BASE_POS
     cfg.init_state.rot = ROBOT_BASE_ROT_XYZW
     cfg.init_state.joint_pos = dict(UR12E_INIT_JOINT_POS)
+
+    # Strengthen inner finger compliance/stiffness for stable gear holding (matches NVIDIA UR10e 2F-140 gear task)
+    cfg.actuators["gripper_finger"] = ImplicitActuatorCfg(
+        joint_names_expr=[".*_inner_finger_joint"],
+        joint_effort_limit=10.0,
+        joint_velocity_limit=10.0,
+        stiffness=10.0,
+        damping=0.05,
+        friction=0.0,
+        armature=0.0,
+    )
     return cfg

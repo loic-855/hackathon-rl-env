@@ -3,29 +3,35 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Isaac Lab 3.0 environment configuration for the Forgis UR12e + Robotiq 2F-140 cell."""
+"""Isaac Lab 3.0 environment configuration for the Forgis UR12e + Robotiq 2F-140 gear assembly cell."""
 
 from __future__ import annotations
 
 import isaaclab.sim as sim_utils
-from isaaclab.assets import ArticulationCfg, AssetBaseCfg
+from isaaclab.assets import ArticulationCfg, AssetBaseCfg, RigidObjectCollectionCfg
 from isaaclab.envs import ManagerBasedRLEnvCfg
 from isaaclab.managers import ActionTermCfg as ActionTerm
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import RewardTermCfg as RewTerm
+from isaaclab.managers import SceneEntityCfg
 from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
 
+from forgis.assets.gears import GEAR_SIZES, make_gear_collection_cfg
 from forgis.assets.ur12e_cell import (
     BASE_PLATE_POS,
     BASE_PLATE_SIZE,
+    CARRIER_XY_RADIUS_M,
     GROUND_PLANE_Z,
     PLATEAU_POS,
     PLATEAU_SIZE,
+    PLATEAU_TOP_Z,
+    TABLE_CENTER_XY,
+    TCP_HEIGHT_OVER_TABLE_M,
     UR12E_ARM_JOINT_NAMES,
     build_ur12e_robotiq_2f140_cfg,
 )
@@ -35,7 +41,7 @@ from ... import mdp
 
 @configclass
 class BalanceSceneCfg(InteractiveSceneCfg):
-    """UR12e + Robotiq 2F-140 cell: 0.4x0.4m base plate (20 mm) and +Y 2x2m plateau (+5 mm)."""
+    """UR12e + Robotiq 2F-140 cell with all 4 spawnable planetary gear sizes (red, green, black, yellow)."""
 
     # Ground plane flush underneath both the 20 mm base plate and 25 mm plateau (z = -0.020 m)
     ground = AssetBaseCfg(
@@ -83,22 +89,28 @@ class BalanceSceneCfg(InteractiveSceneCfg):
     # UR12e (= UR10e kinematics) + Robotiq 2F-140 gripper with base at (0, 0, 0)
     robot: ArticulationCfg = build_ur12e_robotiq_2f140_cfg()
 
+    # Complete spawnable planetary gear collection across all 4 sizes:
+    # 130mm (red), 140mm (green), 150mm (black), 160mm (yellow)
+    gears: RigidObjectCollectionCfg = make_gear_collection_cfg(
+        sizes=GEAR_SIZES,
+        include_ring=True,
+        staging_z=GROUND_PLANE_Z,
+    )
+
 
 @configclass
 class ActionsCfg:
-    """Joint position control for the 6-DOF UR12e arm + binary open/close for the Robotiq 2F-140."""
+    """Relative joint position control for the 6-DOF UR12e arm.
 
-    arm_action: ActionTerm = mdp.JointPositionActionCfg(
+    The Robotiq 2F-140 gripper stays closed at the active kit's grasp width set by
+    ``SunGearSceneSetter`` so zero-action holds the sun gear steadily 45 mm over the table.
+    """
+
+    arm_action: ActionTerm = mdp.RelativeJointPositionActionCfg(
         asset_name="robot",
         joint_names=list(UR12E_ARM_JOINT_NAMES),
-        scale=0.5,
-        use_default_offset=True,
-    )
-    gripper_action: ActionTerm = mdp.BinaryJointPositionActionCfg(
-        asset_name="robot",
-        joint_names=["finger_joint"],
-        open_command_expr={"finger_joint": 0.0},
-        close_command_expr={"finger_joint": 0.7},
+        scale=0.025,
+        use_zero_offset=True,
     )
 
 
@@ -110,8 +122,14 @@ class ObservationsCfg:
     class PolicyCfg(ObsGroup):
         """Observations for policy group."""
 
-        joint_pos = ObsTerm(func=mdp.joint_pos_rel)
-        joint_vel = ObsTerm(func=mdp.joint_vel_rel)
+        joint_pos = ObsTerm(
+            func=mdp.joint_pos_rel,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=list(UR12E_ARM_JOINT_NAMES))},
+        )
+        joint_vel = ObsTerm(
+            func=mdp.joint_vel_rel,
+            params={"asset_cfg": SceneEntityCfg("robot", joint_names=list(UR12E_ARM_JOINT_NAMES))},
+        )
 
         def __post_init__(self) -> None:
             self.enable_corruption = False
@@ -122,21 +140,38 @@ class ObservationsCfg:
 
 @configclass
 class EventCfg:
-    """Reset robot joints around the default ready pose."""
+    """Scene setter + finger friction setup for sun-gear insertion."""
 
-    reset_robot_joints = EventTerm(
-        func=mdp.reset_joints_by_offset,
+    finger_friction = EventTerm(
+        func=mdp.randomize_rigid_body_material,
+        mode="startup",
+        params={
+            "asset_cfg": SceneEntityCfg("robot", body_names=".*finger.*"),
+            "static_friction_range": (0.75, 0.75),
+            "dynamic_friction_range": (0.75, 0.75),
+            "restitution_range": (0.0, 0.0),
+            "num_buckets": 16,
+        },
+    )
+
+    setup_sun_gear_scene = EventTerm(
+        func=mdp.SunGearSceneSetter,
         mode="reset",
         params={
-            "position_range": (-0.02, 0.02),
-            "velocity_range": (0.0, 0.0),
+            "robot_asset_cfg": SceneEntityCfg("robot"),
+            "gears_asset_cfg": SceneEntityCfg("gears"),
+            "sizes": GEAR_SIZES,
+            "table_center_xy": TABLE_CENTER_XY,
+            "table_top_z": PLATEAU_TOP_Z,
+            "tcp_height_over_table_m": TCP_HEIGHT_OVER_TABLE_M,
+            "carrier_xy_radius_m": CARRIER_XY_RADIUS_M,
         },
     )
 
 
 @configclass
 class RewardsCfg:
-    """Minimal baseline reward terms (ready to extend with gear-assembly rewards)."""
+    """Minimal baseline reward terms (ready to extend with gear-insertion rewards)."""
 
     action_rate = RewTerm(func=mdp.action_rate_l2, weight=-1e-4)
 
@@ -150,10 +185,10 @@ class TerminationsCfg:
 
 @configclass
 class BalanceEnvCfg(ManagerBasedRLEnvCfg):
-    """Manager-based RL environment for the Forgis UR12e + Robotiq 2F-140 cell."""
+    """Manager-based RL environment for the Forgis UR12e + Robotiq 2F-140 planetary gear cell."""
 
     sim: SimulationCfg = SimulationCfg(dt=1.0 / 120.0, render_interval=2)
-    scene: BalanceSceneCfg = BalanceSceneCfg(num_envs=1, env_spacing=4.5)
+    scene: BalanceSceneCfg = BalanceSceneCfg(num_envs=1, env_spacing=5.0)
     actions: ActionsCfg = ActionsCfg()
     observations: ObservationsCfg = ObservationsCfg()
     events: EventCfg = EventCfg()
@@ -166,6 +201,6 @@ class BalanceEnvCfg(ManagerBasedRLEnvCfg):
         self.episode_length_s = 12.0
         self.sim.dt = 1.0 / 120.0
         self.sim.render_interval = self.decimation
-        # Frame camera on the UR12e base (0,0,0), 0.4x0.4m base plate, and +Y 2x2m plateau
-        self.viewer.eye = (2.2, -1.2, 1.5)
-        self.viewer.lookat = (0.0, 0.8, 0.25)
+        # Frame camera cleanly on the table center (0.0, 1.20) where TCP + carrier + gears sit
+        self.viewer.eye = (0.85, 0.55, 0.65)
+        self.viewer.lookat = (0.0, 1.20, 0.06)
