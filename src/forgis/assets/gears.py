@@ -208,6 +208,41 @@ def load_welded_stl(path: pathlib.Path | str) -> tuple[np.ndarray, np.ndarray]:
     return vertices, faces
 
 
+def spawn_gear_stl(
+    prim_path: str,
+    cfg,
+    translation: tuple[float, float, float] | None = None,
+    orientation: tuple[float, float, float, float] | None = None,
+    **kwargs,
+):
+    """Spawn a metric gear STL as a welded in-memory USD mesh (Hydra-, Kit-, and Kitless-safe).
+
+    Keeping only the STL file path string on ``cfg`` avoids placing NumPy vertex arrays inside
+    Hydra / OmegaConf config trees while bypassing ``omni.kit.asset_converter`` at runtime.
+    """
+    import isaaclab.sim as sim_utils
+    from isaaclab.sim.spawners.from_files.from_files import spawn_from_mesh
+
+    vertices, faces = load_welded_stl(cfg.mesh)
+    mesh_cfg = sim_utils.MeshFileCfg(
+        mesh=sim_utils.MeshFileCfg.TriangleMeshCfg(vertices=vertices, faces=faces),
+        scale=cfg.scale,
+        rigid_props=cfg.rigid_props,
+        mass_props=cfg.mass_props,
+        collision_props=cfg.collision_props,
+        mesh_collision_props=cfg.mesh_collision_props,
+        visual_material_path=cfg.visual_material_path,
+        visual_material=cfg.visual_material,
+        physics_material_path=cfg.physics_material_path,
+        physics_material=cfg.physics_material,
+        copy_from_source=cfg.copy_from_source,
+        activate_contact_sensors=cfg.activate_contact_sensors,
+        visible=cfg.visible,
+        semantic_tags=cfg.semantic_tags,
+    )
+    return spawn_from_mesh(prim_path, mesh_cfg, translation=translation, orientation=orientation, **kwargs)
+
+
 def make_gear_part_cfg(
     size: GearSize,
     part: GearPart,
@@ -222,15 +257,15 @@ def make_gear_part_cfg(
 ):
     """Build a simulation-ready Isaac Lab 3.0 ``RigidObjectCfg`` for one gear part.
 
-    Uses ``MeshFileCfg.TriangleMeshCfg`` (in-memory welded USD mesh) so it spawns cleanly
-    in both Kit (``--viz kit``) and Kitless/Viser (``--viz viser``) without requiring
-    ``omni.kit.asset_converter``.
+    Stores only the metric STL path string in ``MeshFileCfg`` (Hydra / OmegaConf compatible)
+    and spawns via :func:`spawn_gear_stl` as a welded in-memory USD mesh (works in both
+    Kit ``--viz kit`` and Kitless ``--viz viser``).
     """
     import isaaclab.sim as sim_utils
     from isaaclab.assets import RigidObjectCfg
 
     spec = GEAR_KITS[size]
-    vertices, faces = load_welded_stl(spec.stl_path(part))
+    stl_path_str = str(spec.stl_path(part))
 
     rigid_props: list[object] = [
         sim_utils.UsdPhysicsRigidBodyCfg(
@@ -264,7 +299,8 @@ def make_gear_part_cfg(
     return RigidObjectCfg(
         prim_path=prim_path,
         spawn=sim_utils.MeshFileCfg(
-            mesh=sim_utils.MeshFileCfg.TriangleMeshCfg(vertices=vertices, faces=faces),
+            func=spawn_gear_stl,
+            mesh=stl_path_str,
             rigid_props=rigid_props,
             mass_props=sim_utils.MassCfg(mass=spec.part_mass_kg(part)),
             collision_props=collision_props,
@@ -274,7 +310,7 @@ def make_gear_part_cfg(
                 roughness=0.40,
                 metallic=0.05,
             ),
-            physics_material=sim_utils.RigidBodyMaterialBaseCfg(
+            physics_material=sim_utils.RigidBodyMaterialCfg(
                 static_friction=static_friction,
                 dynamic_friction=dynamic_friction,
                 restitution=0.0,
