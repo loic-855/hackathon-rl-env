@@ -14,7 +14,7 @@ from . import agents
 
 gym.register(
     id="Forgis-Balance-Sun-Gear",
-    entry_point=f"{__name__}.env_cfg:SunGearEnv",
+    entry_point=f"{__name__}.env:SunGearEnv",
     disable_env_checker=True,
     kwargs={
         "env_cfg_entry_point": f"{__name__}.env_cfg:BalanceEnvCfg",

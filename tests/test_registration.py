@@ -14,7 +14,7 @@ def test_task_registrations():
     """The project tasks must expose valid environment and agent entry points."""
     expected = {
         "Forgis-Balance-Sun-Gear": {
-            "entry_point": "forgis.tasks.balance.config.sun_gear.env_cfg:SunGearEnv",
+            "entry_point": "forgis.tasks.balance.config.sun_gear.env:SunGearEnv",
             "env_cfg_entry_point": "forgis.tasks.balance.config.sun_gear.env_cfg:BalanceEnvCfg",
             "default_agent": "rsl_rl",
         },

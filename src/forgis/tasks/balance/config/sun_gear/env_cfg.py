@@ -9,8 +9,7 @@ from __future__ import annotations
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg, RigidObjectCollectionCfg
-from isaaclab.cloner import CloneCfg, InclusionSet
-from isaaclab.envs import ManagerBasedRLEnv, ManagerBasedRLEnvCfg
+from isaaclab.envs import ManagerBasedRLEnvCfg
 from isaaclab.managers import ActionTermCfg as ActionTerm
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
@@ -22,7 +21,7 @@ from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
 
-from forgis.assets.gears import GEAR_SIZES, GearSize, make_single_kit_collection_cfg
+from forgis.assets.gears import GearSize, make_single_kit_collection_cfg
 from forgis.assets.ur12e_cell import (
     BASE_PLATE_POS,
     BASE_PLATE_SIZE,
@@ -206,39 +205,3 @@ class BalanceEnvCfg(ManagerBasedRLEnvCfg):
         # Frame camera cleanly on the table center (0.0, 1.20) where TCP + carrier + gears sit
         self.viewer.eye = (0.75, 0.65, 0.55)
         self.viewer.lookat = (0.0, 1.20, 0.05)
-
-
-class SunGearEnv(ManagerBasedRLEnv):
-    """ManagerBasedRLEnv that ensures ONLY the active compatible gear kit spawns in each environment.
-
-    - With ``num_envs == 1`` (or explicit ``cfg.kit_size``): keeps only that single ``kit_<size>``
-      on ``cfg.scene`` (6 gear bodies total, zero unused gears anywhere).
-    - With ``num_envs >= 2`` and ``cfg.kit_size is None``: configures Isaac Lab 3.0's native
-      ``CloneCfg(replicate_physics=False, clone_combinations=...)`` so ``env_0`` gets red ``130mm``,
-      ``env_1`` gets green ``140mm``, ``env_2`` gets black ``150mm``, ``env_3`` gets yellow ``160mm``,
-      and so on — still strictly 6 gear bodies per env and zero gears on the side.
-    """
-
-    def __init__(self, cfg: BalanceEnvCfg, render_mode: str | None = None, **kwargs):
-        num_envs = int(cfg.scene.num_envs)
-        if cfg.kit_size is not None:
-            if cfg.kit_size not in GEAR_SIZES:
-                raise ValueError(f"Unknown kit_size '{cfg.kit_size}'. Expected one of {GEAR_SIZES}.")
-            active_sizes: tuple[GearSize, ...] = (cfg.kit_size,)
-        else:
-            active_sizes = GEAR_SIZES[: min(num_envs, len(GEAR_SIZES))]
-
-        # Prune unused kit_<size> collections so they are never spawned
-        for size in GEAR_SIZES:
-            if size not in active_sizes:
-                setattr(cfg.scene, f"kit_{size}", None)
-
-        if len(active_sizes) > 1:
-            cfg.scene.clone_cfg = CloneCfg(
-                replicate_physics=False,
-                clone_combinations=[InclusionSet(assets=[f"kit_{size}"]) for size in active_sizes],
-            )
-        else:
-            cfg.scene.clone_cfg = CloneCfg(replicate_physics=True)
-
-        super().__init__(cfg=cfg, render_mode=render_mode, **kwargs)
