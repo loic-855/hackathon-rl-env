@@ -515,30 +515,39 @@ class RingGearRuntimeState:
         self.episode_steps_taken[done_ids] = 0.0
 
 
-def _detect_jaw_axis_in_frame0(stage, wrist_path: str, robot_root: str) -> tuple[float, float, float]:
-    """Measure the Robotiq 2F-140 jaw-closing unit vector ``(ux, uy, angle_rad)`` in upright Frame0."""
-    from pxr import UsdGeom
+def _detect_jaw_axis_in_frame0(stage, wrist_path: str, robot_root: str) -> tuple[float, float, float, float]:
+    """Measure the exact Robotiq 2F-140 prong-to-prong closing axis ``(ux, uy, angle_rad, sep_m)`` in Frame0.
+
+    Uses the actual ``PinkFingertip`` mesh extent centers (never the finger link origins, which can be
+    coincident or rotated relative to the pads) so the two pink prongs always straddle the ring rim radially.
+    """
+    from pxr import Gf, UsdGeom
 
     xcache = UsdGeom.XformCache()
     w_prim = stage.GetPrimAtPath(wrist_path)
-    l_prim = stage.GetPrimAtPath(f"{robot_root}/ee_link/left_inner_finger")
-    r_prim = stage.GetPrimAtPath(f"{robot_root}/ee_link/right_inner_finger")
-    if not (w_prim.IsValid() and l_prim.IsValid() and r_prim.IsValid()):
-        return 1.0, 0.0, 0.0
+    l_tip = stage.GetPrimAtPath(f"{robot_root}/ee_link/left_inner_finger/PinkFingertip")
+    r_tip = stage.GetPrimAtPath(f"{robot_root}/ee_link/right_inner_finger/PinkFingertip")
+    if not (w_prim.IsValid() and l_tip.IsValid() and r_tip.IsValid()):
+        return 0.0, 1.0, 0.5 * math.pi, 0.0
+
+    def _tip_world_center(tip_prim) -> Gf.Vec3d:
+        ext = UsdGeom.Mesh(tip_prim).GetExtentAttr().Get()
+        c_local = Gf.Vec3d(0.5 * (ext[0] + ext[1])) if ext and len(ext) == 2 else Gf.Vec3d(0.0, 0.0, 0.0)
+        return xcache.GetLocalToWorldTransform(tip_prim).Transform(c_local)
 
     m_w = xcache.GetLocalToWorldTransform(w_prim)
-    p_l = xcache.GetLocalToWorldTransform(l_prim).ExtractTranslation()
-    p_r = xcache.GetLocalToWorldTransform(r_prim).ExtractTranslation()
-    # Express (left - right) in wrist_3_link local frame, then rotate by R_top_down^T into upright Frame0
+    p_l = _tip_world_center(l_tip)
+    p_r = _tip_world_center(r_tip)
+    sep_m = float((p_l - p_r).GetLength())
     d_w3 = m_w.GetInverse().TransformDir(p_l - p_r)
-    # R_top_down swaps X<->Y and negates Z: Frame0 = (d_w3.y, d_w3.x, -d_w3.z)
+    # Frame0 = R_top_down^T @ d_w3 = (d_w3.y, d_w3.x, -d_w3.z)
     ux, uy = float(d_w3[1]), float(d_w3[0])
     norm = math.hypot(ux, uy)
     if norm < 1.0e-6:
-        return 1.0, 0.0, 0.0
+        return 0.0, 1.0, 0.5 * math.pi, sep_m
     ux /= norm
     uy /= norm
-    return ux, uy, math.atan2(uy, ux)
+    return ux, uy, math.atan2(uy, ux), sep_m
 
 
 def _author_damped_revolute_z(
@@ -584,6 +593,7 @@ def setup_ring_gear_d6_mount_and_friction(
     tooth_mu_range: tuple[float, float] = (0.15, 0.35),
     table_mu_range: tuple[float, float] = (0.30, 0.65),
     planet_peg_damping_range: tuple[float, float] = (0.015, 0.060),
+    jaw_angle_offset_rad: float = 0.0,
     num_friction_buckets: int = 8,
     seed: int = 43,
 ) -> None:
@@ -633,7 +643,9 @@ def setup_ring_gear_d6_mount_and_friction(
             raise RuntimeError(f"Expected 1 wrist_3_link under {root0}, found {cands}")
         wrist_rel = cands[0][len(root0) + 1 :]
 
-    ux, uy, jaw_angle = _detect_jaw_axis_in_frame0(stage, f"{root0}/{wrist_rel}", root0)
+    ux, uy, jaw_angle, sep_m = _detect_jaw_axis_in_frame0(stage, f"{root0}/{wrist_rel}", root0)
+    jaw_angle = jaw_angle + float(jaw_angle_offset_rad)
+    ux, uy = math.cos(jaw_angle), math.sin(jaw_angle)
     state.jaw_angle_frame0 = jaw_angle
     state.inner_finger_offset_local = torch.tensor((-0.008 * ux, -0.008 * uy, 0.0), device=state.device)
 
@@ -769,5 +781,5 @@ def setup_ring_gear_d6_mount_and_friction(
     state.d_rot.copy_(torch.as_tensor(d_rot, device=state.device))
     print(
         f"[INFO] RingGear startup: {num_envs} envs authored in {time.perf_counter() - t0:.2f}s "
-        f"(jaw_angle={math.degrees(jaw_angle):.1f} deg)"
+        f"(prong_sep={sep_m * 1000.0:.1f} mm, jaw_angle={math.degrees(jaw_angle):.1f} deg)"
     )
