@@ -63,6 +63,8 @@ def run_cycle(argv: list[str], *, default_task: str, default_num_envs: int = 1) 
         normalize_task_name,
         set_hydra_args,
     )
+    import importlib.metadata
+
     from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper, create_rsl_rl_runner, handle_deprecated_rsl_rl_cfg
     from isaaclab_tasks.utils import resolve_task_config, setup_preset_cli
 
@@ -70,12 +72,17 @@ def run_cycle(argv: list[str], *, default_task: str, default_num_envs: int = 1) 
     import forgis.tasks.balance.config.sun_gear  # noqa: F401
 
     parser = argparse.ArgumentParser(description="Cycle through the latest trained RSL-RL variants.")
-    add_common_play_args(parser, agent_default="rsl_rl_cfg_entry_point")
+    add_common_play_args(
+        parser,
+        agent_default="rsl_rl_cfg_entry_point",
+        agent_help="Name of the RL agent configuration entry point.",
+    )
     parser.add_argument("--num_models", type=int, default=5, help="Number of latest run variants to cycle through.")
     parser.add_argument("--episodes", type=int, default=5, help="Assemblies (episodes) to run per RL model.")
     parser.add_argument("--pattern", type=str, default="", help="Optional substring filter on run directory names.")
     parser.add_argument("--loop", action="store_true", help="Loop through the models continuously until stopped.")
     add_launcher_args(parser)
+    setup_preset_cli(parser)
 
     args_cli, hydra_args = parser.parse_known_args(argv)
     if not args_cli.task:
@@ -85,9 +92,8 @@ def run_cycle(argv: list[str], *, default_task: str, default_num_envs: int = 1) 
 
     args_cli.task = normalize_task_name(args_cli.task)
     set_hydra_args(hydra_args)
-    setup_preset_cli(args_cli)
     env_cfg, agent_cfg = resolve_task_config(args_cli.task, args_cli.agent)
-    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg)
+    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, importlib.metadata.version("rsl-rl-lib"))
     apply_env_overrides(env_cfg, args_cli)
 
     repo_root = pathlib.Path(__file__).resolve().parents[1]
@@ -102,7 +108,7 @@ def run_cycle(argv: list[str], *, default_task: str, default_num_envs: int = 1) 
     with launch_simulation(env_cfg, args_cli), contextlib.ExitStack() as cleanup:
         import torch
 
-        env = create_isaaclab_env(args_cli.task, env_cfg, args_cli)
+        env = create_isaaclab_env(args_cli.task, env_cfg, args_cli, convert_marl_to_single_agent=False)
         cleanup.callback(lambda: close_env(env))
         env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
         runner = create_rsl_rl_runner(env, agent_cfg)
