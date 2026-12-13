@@ -153,7 +153,12 @@ class RingObservationsCfg:
 
 @configclass
 class RingEventCfg:
-    """Startup rim-pinch D6 + 5 base RevoluteJoints + friction DR and 45-deg corridor reset."""
+    """Pre-startup collision filters, startup rim-pinch D6 + 5 base RevoluteJoints, and 45-deg corridor reset."""
+
+    prestartup_collision_filters = EventTerm(
+        func=mdp.prestartup_ring_collision_filters,
+        mode="prestartup",
+    )
 
     setup_d6_mount_and_friction = EventTerm(
         func=mdp.setup_ring_gear_d6_mount_and_friction,
@@ -190,21 +195,22 @@ class RingEventCfg:
 class RingRewardsCfg:
     """Symmetry-free ring-insertion rewards allowing +-10 deg loose-carrier slip."""
 
-    xy_ring_align = RewTerm(func=mdp.ring_xy_align, weight=1.5)
-    pre_mesh_hover = RewTerm(func=mdp.ring_pre_mesh_hover, weight=0.5)
-    axial_engagement = RewTerm(func=mdp.ring_axial_engagement, weight=6.0)
-    seated_hold_bonus = RewTerm(func=mdp.ring_seated_hold_bonus, weight=12.0, params={"hold_steps": 5})
+    xy_ring_align = RewTerm(func=mdp.ring_xy_align, weight=0.6)
+    pre_mesh_hover = RewTerm(func=mdp.ring_pre_mesh_hover, weight=0.2)
+    axial_engagement = RewTerm(func=mdp.ring_axial_engagement, weight=2.5)
+    seated_hold_bonus = RewTerm(func=mdp.ring_seated_hold_bonus, weight=400.0, params={"hold_steps": 5})
 
     carrier_slip_penalty = RewTerm(
         func=mdp.ring_carrier_slip_penalty,
         weight=-2.0,
         params={"slide_deadband_m": 0.003, "yaw_deadband_deg": 10.0},
     )
-    lateral_force_l2 = RewTerm(func=mdp.ring_lateral_force_l2, weight=-0.08, params={"soft_limit_n": 2.0})
+    lateral_force_l2 = RewTerm(func=mdp.ring_lateral_force_l2, weight=-0.05, params={"soft_limit_n": 4.0})
     axial_force_l2 = RewTerm(func=mdp.ring_axial_force_l2, weight=-0.02, params={"soft_limit_n": 10.0})
     ring_tilt = RewTerm(func=mdp.ring_tilt_penalty, weight=-2.0, params={"tilt_deadband_deg": 1.5})
     action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.015)
     action_l2 = RewTerm(func=mdp.action_l2, weight=-0.002)
+    time_penalty = RewTerm(func=mdp.time_penalty, weight=-0.25)
 
 
 @configclass
@@ -216,7 +222,7 @@ class RingTerminationsCfg:
     carrier_excess_slip = DoneTerm(
         func=mdp.ring_carrier_excess_slip, params={"max_yaw_deg": 12.0, "max_slide_m": 0.018}
     )
-    force_abort = DoneTerm(func=mdp.ring_force_abort, params={"max_force_n": 35.0})
+    force_abort = DoneTerm(func=mdp.ring_force_abort, params={"max_force_n": 45.0})
 
 
 @configclass
@@ -259,7 +265,7 @@ class RingEnvCfg(ManagerBasedRLEnvCfg):
             gpu_temp_buffer_capacity=1 << 26,  # 64 MB
         ),
     )
-    scene: RingSceneCfg = RingSceneCfg(num_envs=1, env_spacing=5.0)
+    scene: RingSceneCfg = RingSceneCfg(num_envs=1, env_spacing=5.0, replicate_physics=False)
     actions: RingActionsCfg = RingActionsCfg()
     observations: RingObservationsCfg = RingObservationsCfg()
     events: RingEventCfg = RingEventCfg()

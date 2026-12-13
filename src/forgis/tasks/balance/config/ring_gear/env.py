@@ -32,12 +32,13 @@ class RingGearEnv(ManagerBasedRLEnv):
             if size not in active_sizes:
                 setattr(cfg.scene, f"kit_{size}", None)
 
+        cfg.scene.replicate_physics = False
         if len(active_sizes) > 1:
             cfg.scene.clone_cfg = CloneCfg(
                 replicate_physics=False,
                 clone_combinations=[InclusionSet(assets=[f"kit_{size}"]) for size in active_sizes],
             )
         else:
-            cfg.scene.clone_cfg = CloneCfg(replicate_physics=True)
+            cfg.scene.clone_cfg = CloneCfg(replicate_physics=False)
 
         super().__init__(cfg=cfg, render_mode=render_mode, **kwargs)

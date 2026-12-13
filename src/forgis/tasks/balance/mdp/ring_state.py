@@ -582,6 +582,47 @@ def _author_damped_revolute_z(
     drv.CreateTargetVelocityAttr().Set(0.0)
 
 
+def prestartup_ring_collision_filters(env: ManagerBasedEnv, env_ids: torch.Tensor | None) -> None:
+    """Pre-startup USD collision filters (must run BEFORE sim.reset() so PhysX compiles them)."""
+    from pxr import Sdf, UsdPhysics
+
+    t0 = time.perf_counter()
+    stage = sim_utils.get_current_stage()
+    robot0_prefix = "/World/envs/env_0/Robot/"
+    robot_rel_paths: list[str] = []
+    for p in stage.Traverse():
+        ps = str(p.GetPath())
+        if ps.startswith(robot0_prefix) and (p.HasAPI(UsdPhysics.CollisionAPI) or p.HasAPI(UsdPhysics.RigidBodyAPI)):
+            robot_rel_paths.append(ps[len(robot0_prefix) :])
+
+    for eid in range(env.num_envs):
+        ep = f"/World/envs/env_{eid}"
+        robot_targets = [Sdf.Path(f"{ep}/Robot/{rel}") for rel in robot_rel_paths]
+        for sz in GEAR_SIZES:
+            ring_p = stage.GetPrimAtPath(f"{ep}/Gear_{sz}_Ring")
+            if not ring_p.IsValid():
+                continue
+            ring_m = stage.GetPrimAtPath(f"{ep}/Gear_{sz}_Ring/mesh")
+            UsdPhysics.FilteredPairsAPI.Apply(ring_p).CreateFilteredPairsRel().SetTargets(robot_targets)
+            if ring_m.IsValid():
+                UsdPhysics.FilteredPairsAPI.Apply(ring_m).CreateFilteredPairsRel().SetTargets(robot_targets)
+
+            car_p = stage.GetPrimAtPath(f"{ep}/Gear_{sz}_Carrier")
+            car_m = stage.GetPrimAtPath(f"{ep}/Gear_{sz}_Carrier/mesh")
+            p_targets = [Sdf.Path(f"{ep}/Gear_{sz}_Planet_{k}") for k in range(4)] + [
+                Sdf.Path(f"{ep}/Gear_{sz}_Planet_{k}/mesh") for k in range(4)
+            ]
+            UsdPhysics.FilteredPairsAPI.Apply(car_p).CreateFilteredPairsRel().SetTargets(p_targets)
+            if car_m.IsValid():
+                UsdPhysics.FilteredPairsAPI.Apply(car_m).CreateFilteredPairsRel().SetTargets(p_targets)
+            break
+
+    print(
+        f"[INFO] RingGear prestartup filters: {env.num_envs} envs ({len(robot_rel_paths)} robot prims) "
+        f"in {time.perf_counter() - t0:.2f}s"
+    )
+
+
 def setup_ring_gear_d6_mount_and_friction(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor | None,
@@ -748,21 +789,12 @@ def setup_ring_gear_d6_mount_and_friction(
             stage, f"{env_prefix}/SunCenterJoint", c_path, sun_path, (0.0, 0.0, spec.plate_thickness_m), damp_deg
         )
 
-        # 3. Filter carrier <-> (4 planets + sun) and gripper fingers <-> ring (keep fingers <-> planets enabled!)
+        # 3. Bind shared friction buckets (collision filters already authored in mode="prestartup")
         c_prim = stage.GetPrimAtPath(c_path)
         ring_prim = stage.GetPrimAtPath(ring_path)
         sun_prim = stage.GetPrimAtPath(sun_path)
         p_prims = [stage.GetPrimAtPath(p) for p in p_paths]
 
-        UsdPhysics.FilteredPairsAPI.Apply(c_prim).CreateFilteredPairsRel().SetTargets(
-            [Sdf.Path(pp) for pp in p_paths] + [Sdf.Path(sun_path)]
-        )
-        if finger_rels:
-            UsdPhysics.FilteredPairsAPI.Apply(ring_prim).CreateFilteredPairsRel().SetTargets(
-                [Sdf.Path(f"{robot_root}/{rel}") for rel in finger_rels]
-            )
-
-        # 4. Bind shared friction buckets
         t_mat = tooth_mats[int(tooth_buckets[eid])]
         c_mat = table_mats[int(table_buckets[eid])]
         UsdShade.MaterialBindingAPI.Apply(ring_prim).Bind(t_mat, UsdShade.Tokens.strongerThanDescendants, "physics")

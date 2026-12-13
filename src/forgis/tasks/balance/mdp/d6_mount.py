@@ -650,6 +650,47 @@ def _env_idx_from_path(prim_path: str) -> int:
     return int(m.group(1))
 
 
+def prestartup_sun_collision_filters(env: ManagerBasedEnv, env_ids: torch.Tensor | None) -> None:
+    """Pre-startup USD collision filters for sun-gear insertion (runs BEFORE sim.reset())."""
+    from pxr import Sdf, UsdPhysics
+
+    t0 = time.perf_counter()
+    stage = sim_utils.get_current_stage()
+    robot0_prefix = "/World/envs/env_0/Robot/"
+    robot_rel_paths: list[str] = []
+    for p in stage.Traverse():
+        ps = str(p.GetPath())
+        if ps.startswith(robot0_prefix) and (p.HasAPI(UsdPhysics.CollisionAPI) or p.HasAPI(UsdPhysics.RigidBodyAPI)):
+            robot_rel_paths.append(ps[len(robot0_prefix) :])
+
+    for eid in range(env.num_envs):
+        ep = f"/World/envs/env_{eid}"
+        robot_targets = [Sdf.Path(f"{ep}/Robot/{rel}") for rel in robot_rel_paths]
+        for sz in GEAR_SIZES:
+            sun_p = stage.GetPrimAtPath(f"{ep}/Gear_{sz}_Sun")
+            if not sun_p.IsValid():
+                continue
+            sun_m = stage.GetPrimAtPath(f"{ep}/Gear_{sz}_Sun/mesh")
+            UsdPhysics.FilteredPairsAPI.Apply(sun_p).CreateFilteredPairsRel().SetTargets(robot_targets)
+            if sun_m.IsValid():
+                UsdPhysics.FilteredPairsAPI.Apply(sun_m).CreateFilteredPairsRel().SetTargets(robot_targets)
+
+            car_p = stage.GetPrimAtPath(f"{ep}/Gear_{sz}_Carrier")
+            car_m = stage.GetPrimAtPath(f"{ep}/Gear_{sz}_Carrier/mesh")
+            p_targets = [Sdf.Path(f"{ep}/Gear_{sz}_Planet_{k}") for k in range(4)] + [
+                Sdf.Path(f"{ep}/Gear_{sz}_Planet_{k}/mesh") for k in range(4)
+            ]
+            UsdPhysics.FilteredPairsAPI.Apply(car_p).CreateFilteredPairsRel().SetTargets(p_targets)
+            if car_m.IsValid():
+                UsdPhysics.FilteredPairsAPI.Apply(car_m).CreateFilteredPairsRel().SetTargets(p_targets)
+            break
+
+    print(
+        f"[INFO] SunGear prestartup filters: {env.num_envs} envs ({len(robot_rel_paths)} robot prims) "
+        f"in {time.perf_counter() - t0:.2f}s"
+    )
+
+
 def setup_sun_gear_d6_mount_and_friction(
     env: ManagerBasedEnv,
     env_ids: torch.Tensor | None,
@@ -850,16 +891,7 @@ def setup_sun_gear_d6_mount_and_friction(
             pdrv.CreateDampingAttr().Set(peg_damp_deg)
             pdrv.CreateTargetVelocityAttr().Set(0.0)
 
-        # Explicitly filter carrier <-> all 4 planets so zero carrier-peg SDF narrowphase work runs
-        UsdPhysics.FilteredPairsAPI.Apply(c_prim).CreateFilteredPairsRel().SetTargets(
-            [Sdf.Path(pp) for pp in p_paths]
-        )
-
-        # 3. Filter collisions between gripper finger links and held sun gear
-        fp_api = UsdPhysics.FilteredPairsAPI.Apply(sun_prim)
-        fp_api.CreateFilteredPairsRel().SetTargets([Sdf.Path(f"{robot_root}/{rel}") for rel in finger_rels])
-
-        # 4. Bind shared tooth & carrier table friction materials
+        # 3. Bind shared tooth & carrier table friction materials (collision filters authored in mode="prestartup")
         t_mat = tooth_mats[int(tooth_buckets[eid])]
         c_mat = table_mats[int(table_buckets[eid])]
         UsdShade.MaterialBindingAPI.Apply(sun_prim).Bind(t_mat, UsdShade.Tokens.strongerThanDescendants, "physics")

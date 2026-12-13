@@ -153,7 +153,12 @@ class ObservationsCfg:
 
 @configclass
 class EventCfg:
-    """Startup D6 mount + friction randomization and GPU-vectorized episode reset."""
+    """Pre-startup collision filters, startup D6 mount + friction DR, and GPU-vectorized episode reset."""
+
+    prestartup_collision_filters = EventTerm(
+        func=mdp.prestartup_sun_collision_filters,
+        mode="prestartup",
+    )
 
     setup_d6_mount_and_friction = EventTerm(
         func=mdp.setup_sun_gear_d6_mount_and_friction,
@@ -190,13 +195,13 @@ class EventCfg:
 class RewardsCfg:
     """Symmetry-free, loose-carrier-safe sun-gear insertion rewards."""
 
-    xy_pocket_align = RewTerm(func=mdp.xy_pocket_align, weight=1.5)
-    pre_mesh_hover = RewTerm(func=mdp.pre_mesh_hover, weight=0.5)
-    axial_engagement = RewTerm(func=mdp.axial_engagement, weight=5.0)
-    seated_hold_bonus = RewTerm(func=mdp.seated_hold_bonus, weight=12.0, params={"hold_steps": 5})
+    xy_pocket_align = RewTerm(func=mdp.xy_pocket_align, weight=0.6)
+    pre_mesh_hover = RewTerm(func=mdp.pre_mesh_hover, weight=0.2)
+    axial_engagement = RewTerm(func=mdp.axial_engagement, weight=2.5)
+    seated_hold_bonus = RewTerm(func=mdp.seated_hold_bonus, weight=400.0, params={"hold_steps": 5})
 
     carrier_drift_penalty = RewTerm(func=mdp.carrier_drift_penalty, weight=-3.0, params={"deadband_m": 0.0015})
-    lateral_force_l2 = RewTerm(func=mdp.lateral_force_l2, weight=-0.08, params={"soft_limit_n": 2.0})
+    lateral_force_l2 = RewTerm(func=mdp.lateral_force_l2, weight=-0.05, params={"soft_limit_n": 3.5})
     axial_force_l2 = RewTerm(func=mdp.axial_force_l2, weight=-0.02, params={"soft_limit_n": 10.0})
     sun_tilt_and_planet_lift = RewTerm(
         func=mdp.sun_tilt_and_planet_lift_penalty,
@@ -205,7 +210,7 @@ class RewardsCfg:
     )
     action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.015)
     action_l2 = RewTerm(func=mdp.action_l2, weight=-0.002)
-    time_penalty = RewTerm(func=mdp.time_penalty, weight=0.0)
+    time_penalty = RewTerm(func=mdp.time_penalty, weight=-0.25)
 
 
 @configclass
@@ -259,7 +264,7 @@ class BalanceEnvCfg(ManagerBasedRLEnvCfg):
             gpu_temp_buffer_capacity=1 << 26,  # 64 MB
         ),
     )
-    scene: BalanceSceneCfg = BalanceSceneCfg(num_envs=1, env_spacing=5.0)
+    scene: BalanceSceneCfg = BalanceSceneCfg(num_envs=1, env_spacing=5.0, replicate_physics=False)
     actions: ActionsCfg = ActionsCfg()
     observations: ObservationsCfg = ObservationsCfg()
     events: EventCfg = EventCfg()

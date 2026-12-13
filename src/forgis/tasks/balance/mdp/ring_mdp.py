@@ -154,10 +154,10 @@ def ring_axial_engagement(env: ManagerBasedRLEnv) -> torch.Tensor:
 
 
 def ring_seated_hold_bonus(env: ManagerBasedRLEnv, hold_steps: int = 5) -> torch.Tensor:
-    """Dense seating reward while stably seated, plus completion bonus at ``hold_steps``."""
+    """Strictly one-shot terminal bonus on reaching ``hold_steps`` (prevents hold-bouncing reward hacks)."""
     s = env.ring_gear_state
     s.refresh(env)
-    return (s.seated_hold_steps > 0).float() + 5.0 * (s.seated_hold_steps >= hold_steps).float()
+    return (s.seated_hold_steps >= hold_steps).float()
 
 
 def ring_carrier_slip_penalty(

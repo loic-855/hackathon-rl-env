@@ -287,12 +287,17 @@ def make_kit_collection_cfg(
             f"{{ENV_REGEX_NS}}/Gear_{size}_Planet_{k}",
             pos=(sx + px, sy + py, staging_z + spec.planet_seat_z_m + 0.0005),
         )
-    objects[f"gear_{size}_sun"] = make_gear_part_cfg(
+    sun_cfg = make_gear_part_cfg(
         size,
         "sun",
         f"{{ENV_REGEX_NS}}/Gear_{size}_Sun",
         pos=(sx, sy, staging_z + (spec.plate_thickness_m if include_ring else 0.045 - spec.gear_half_height_m)),
     )
+    if include_ring:
+        # In Stage 3 (ring insertion), sun is already seated on SunCenterJoint and never touches ring;
+        # disabling its SDF collider avoids 128-res voxel overlap with the 4 pre-meshed planets.
+        sun_cfg.spawn.collision_props[0].collision_enabled = False
+    objects[f"gear_{size}_sun"] = sun_cfg
     if include_ring:
         objects[f"gear_{size}_ring"] = make_gear_part_cfg(
             size,

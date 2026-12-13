@@ -9,7 +9,11 @@ from isaaclab.envs.mdp import action_l2, action_rate_l2, time_out  # noqa: F401
 
 from .actions import CartesianServoAction, CartesianServoActionCfg  # noqa: F401
 from .curriculums import adaptive_carrier_xy_curriculum  # noqa: F401
-from .d6_mount import SunGearRuntimeState, setup_sun_gear_d6_mount_and_friction  # noqa: F401
+from .d6_mount import (  # noqa: F401
+    SunGearRuntimeState,
+    prestartup_sun_collision_filters,
+    setup_sun_gear_d6_mount_and_friction,
+)
 from .events import SunGearSceneSetter  # noqa: F401
 from .observations import (  # noqa: F401
     action_delay_obs,
@@ -68,4 +72,8 @@ from .ring_mdp import (  # noqa: F401
     ring_xy_align,
     ring_yaw_rel_sincos,
 )
-from .ring_state import RingGearRuntimeState, setup_ring_gear_d6_mount_and_friction  # noqa: F401
+from .ring_state import (  # noqa: F401
+    RingGearRuntimeState,
+    prestartup_ring_collision_filters,
+    setup_ring_gear_d6_mount_and_friction,
+)
