@@ -230,7 +230,7 @@ class SunGearSceneSetter(ManagerTermBase):
         carrier_yaw_range: tuple[float, float] = (0.0, 0.5 * math.pi),
         wrist_yaw_init_range: tuple[float, float] = (-0.5 * math.pi, 0.5 * math.pi),
         table_z_noise_m: float = 0.0015,
-        planet_settle_clearance_m: float = 0.0002,
+        planet_settle_clearance_m: float = 0.0,
         inside_grasp_expand_joint_rad: float = INSIDE_GRASP_EXPAND_JOINT_RAD,
         warm_ik_iterations: int = 6,
     ) -> None:

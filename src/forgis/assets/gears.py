@@ -232,7 +232,7 @@ def make_kit_collection_cfg(
             pos=(sx, sy, staging_z),
             static_friction=0.50,
             dynamic_friction=0.45,
-            sdf_resolution=96,
+            sdf_resolution=64,
         ),
     }
     for k, (px, py) in enumerate(spec.peg_local_xy):

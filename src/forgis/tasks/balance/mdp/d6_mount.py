@@ -660,6 +660,7 @@ def setup_sun_gear_d6_mount_and_friction(
     compliance_scale_range: tuple[float, float] = (0.70, 1.30),
     tooth_mu_range: tuple[float, float] = (0.15, 0.35),
     table_mu_range: tuple[float, float] = (0.35, 0.65),
+    planet_peg_damping_range: tuple[float, float] = (0.015, 0.060),
     num_friction_buckets: int = 8,
     seed: int = 42,
 ) -> None:
@@ -738,15 +739,17 @@ def setup_sun_gear_d6_mount_and_friction(
     tooth_mats = _define_friction_buckets(stage, "/World/ForgisPhysMats/ToothMu", tooth_mu_range, num_friction_buckets)
     table_mats = _define_friction_buckets(stage, "/World/ForgisPhysMats/TableMu", table_mu_range, num_friction_buckets)
 
-    # Pre-fetch and validate all prims before Sdf.ChangeBlock
+    # Pre-fetch and validate all prims
     env_work = []
     for eid in range(num_envs):
         robot_root = env_robot_roots[eid]
         wrist_path = f"{robot_root}/{wrist_rel}"
         sun_path = env_sun_paths[eid]
+        c_path = env_carrier_paths[eid]
+        p_paths = env_planet_paths[eid]
         sun_prim = stage.GetPrimAtPath(sun_path)
-        c_prim = stage.GetPrimAtPath(env_carrier_paths[eid])
-        p_prims = [stage.GetPrimAtPath(p) for p in env_planet_paths[eid]]
+        c_prim = stage.GetPrimAtPath(c_path)
+        p_prims = [stage.GetPrimAtPath(p) for p in p_paths]
         if (
             not stage.GetPrimAtPath(wrist_path).IsValid()
             or not sun_prim.IsValid()
@@ -755,14 +758,17 @@ def setup_sun_gear_d6_mount_and_friction(
             or not all(p.IsValid() for p in p_prims)
         ):
             raise RuntimeError(f"Invalid gear/wrist prims in env_{eid}")
-        env_work.append((eid, state.active_sizes[eid], robot_root, wrist_path, sun_path, sun_prim, c_prim, p_prims))
+        env_work.append(
+            (eid, state.active_sizes[eid], robot_root, wrist_path, sun_path, c_path, p_paths, sun_prim, c_prim, p_prims)
+        )
 
-    # Vectorized sampling of per-env D6 mount geometry, compliance, and friction buckets
+    # Vectorized sampling of per-env D6 mount geometry, compliance, planet peg drag, and friction buckets
     ecc_xy = rng.uniform(-ecc_xy_m, ecc_xy_m, size=(num_envs, 2))
     ecc_z = rng.uniform(-ecc_z_m, ecc_z_m, size=(num_envs,))
     tilt_xy = rng.uniform(-ecc_tilt_rad, ecc_tilt_rad, size=(num_envs, 2))
     c_scale = rng.uniform(compliance_scale_range[0], compliance_scale_range[1], size=(num_envs, 1))
     sqrt_c = np.sqrt(c_scale)
+    planet_peg_damping = rng.uniform(planet_peg_damping_range[0], planet_peg_damping_range[1], size=num_envs)
 
     local_pos0, local_quat0 = _compute_d6_local_frames(ecc_xy, ecc_z, tilt_xy)
     k_lin = (np.asarray(D6_MOUNT_LIN_STIFFNESS_N_M) * c_scale).astype(np.float32)
@@ -777,7 +783,7 @@ def setup_sun_gear_d6_mount_and_friction(
     rot_lim_deg = [float(v * _RAD_TO_DEG) for v in D6_MOUNT_ROT_LIMIT_RAD]
     ident_q = Gf.Quatf(1.0, Gf.Vec3f(0.0, 0.0, 0.0))
 
-    for eid, sz, robot_root, wrist_path, sun_path, sun_prim, c_prim, p_prims in env_work:
+    for eid, sz, robot_root, wrist_path, sun_path, c_path, p_paths, sun_prim, c_prim, p_prims in env_work:
         spec = GEAR_KITS[sz]
         lp0, lq0 = local_pos0[eid], local_quat0[eid]
 
@@ -821,11 +827,39 @@ def setup_sun_gear_d6_mount_and_friction(
             drv.CreateTargetPositionAttr().Set(0.0)
             drv.CreateTargetVelocityAttr().Set(0.0)
 
-        # 2. Filter collisions between gripper finger links and held sun gear
+        # 2. Replace 4 expensive planet-on-carrier-peg SDF contacts with damped Z-RevoluteJoints + collision filter
+        #    (stiffness=0 allows any tooth phase; angular damping models snug 3D-printed peg rotational friction)
+        peg_damp_deg = float(planet_peg_damping[eid] * _DEG_TO_RAD)
+        for k, (px, py) in enumerate(spec.peg_local_xy):
+            pjoint = UsdPhysics.RevoluteJoint.Define(stage, f"{env_prefix}/PlanetPegJoint_{k}")
+            pjprim = pjoint.GetPrim()
+            pjoint.CreateAxisAttr().Set("Z")
+            pjoint.CreateBody0Rel().SetTargets([Sdf.Path(c_path)])
+            pjoint.CreateBody1Rel().SetTargets([Sdf.Path(p_paths[k])])
+            pjoint.CreateLocalPos0Attr().Set(Gf.Vec3f(float(px), float(py), float(spec.planet_seat_z_m)))
+            pjoint.CreateLocalRot0Attr().Set(ident_q)
+            pjoint.CreateLocalPos1Attr().Set(Gf.Vec3f(0.0, 0.0, 0.0))
+            pjoint.CreateLocalRot1Attr().Set(ident_q)
+            pjoint.CreateCollisionEnabledAttr().Set(False)
+            pjoint.CreateBreakForceAttr().Set(1.0e6)
+            pjoint.CreateBreakTorqueAttr().Set(1.0e6)
+            PhysxSchema.PhysxJointAPI.Apply(pjprim)
+            pdrv = UsdPhysics.DriveAPI.Apply(pjprim, "angular")
+            pdrv.CreateTypeAttr().Set("force")
+            pdrv.CreateStiffnessAttr().Set(0.0)
+            pdrv.CreateDampingAttr().Set(peg_damp_deg)
+            pdrv.CreateTargetVelocityAttr().Set(0.0)
+
+        # Explicitly filter carrier <-> all 4 planets so zero carrier-peg SDF narrowphase work runs
+        UsdPhysics.FilteredPairsAPI.Apply(c_prim).CreateFilteredPairsRel().SetTargets(
+            [Sdf.Path(pp) for pp in p_paths]
+        )
+
+        # 3. Filter collisions between gripper finger links and held sun gear
         fp_api = UsdPhysics.FilteredPairsAPI.Apply(sun_prim)
         fp_api.CreateFilteredPairsRel().SetTargets([Sdf.Path(f"{robot_root}/{rel}") for rel in finger_rels])
 
-        # 3. Bind shared tooth & carrier table friction materials
+        # 4. Bind shared tooth & carrier table friction materials
         t_mat = tooth_mats[int(tooth_buckets[eid])]
         c_mat = table_mats[int(table_buckets[eid])]
         UsdShade.MaterialBindingAPI.Apply(sun_prim).Bind(t_mat, UsdShade.Tokens.strongerThanDescendants, "physics")
