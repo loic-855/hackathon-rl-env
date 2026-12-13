@@ -57,13 +57,16 @@ for gpu in 0 1 2 3 4 5; do
   logfile="$LOG_DIR/${name}.log"
   stagger=$((gpu * 10))
 
-  # setsid + nohup keeps each GPU run alive after SSH disconnect in its own process group
-  nohup setsid bash -lc "cd '$REPO_DIR' && sleep $stagger && CUDA_VISIBLE_DEVICES=$gpu uv run --extra isaacsim --extra wandb isaaclab train \
+  run_id="$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+
+  # setsid + nohup keeps each GPU run alive after SSH disconnect in its own process group.
+  # Use --device cuda:$gpu directly (avoid CUDA_VISIBLE_DEVICES, which conflicts with Omniverse GPU enumeration).
+  nohup setsid bash -lc "cd '$REPO_DIR' && sleep $stagger && WANDB_RUN_ID=$run_id uv run --extra isaacsim --extra wandb isaaclab train \
     --rl_library rsl_rl \
     --task Forgis-Balance-Ring-Gear \
     --num_envs $NUM_ENVS \
     --max_iterations $MAX_ITERS \
-    --device cuda:0 \
+    --device cuda:$gpu \
     --logger wandb \
     --log_project_name '$WANDB_PROJECT' \
     agent.run_name=$name \
