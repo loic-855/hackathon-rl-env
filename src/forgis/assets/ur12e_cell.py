@@ -49,6 +49,11 @@ D6_MOUNT_ROT_STIFFNESS_NM_RAD: tuple[float, float, float] = (5.0, 5.0, 15.0)
 D6_MOUNT_ROT_DAMPING_NMS_RAD: tuple[float, float, float] = (0.20, 0.20, 0.40)
 D6_MOUNT_ROT_LIMIT_RAD: tuple[float, float, float] = (math.radians(4.0), math.radians(4.0), math.radians(8.0))
 
+# Rim-pinch D6 mount defaults for cantilevered ring gear (stiffer roll/pitch to support 60-75 mm lever arm)
+RING_D6_MOUNT_ROT_STIFFNESS_NM_RAD: tuple[float, float, float] = (15.0, 15.0, 20.0)
+RING_D6_MOUNT_ROT_DAMPING_NMS_RAD: tuple[float, float, float] = (0.35, 0.35, 0.45)
+RING_D6_MOUNT_ROT_LIMIT_RAD: tuple[float, float, float] = (math.radians(3.0), math.radians(3.0), math.radians(6.0))
+
 D6_GRASP_ECC_XY_M: float = 0.0008
 D6_GRASP_ECC_Z_M: float = 0.0010
 D6_GRASP_ECC_TILT_RAD: float = math.radians(1.0)
@@ -79,9 +84,10 @@ _FINGERTIP_CENTER_Y_M: float = -0.0075
 _CLOSED_CENTERLINE_Y_M: float = 0.0722
 _FINGERTIP_COLOR_RGB: tuple[float, float, float] = (0.95, 0.20, 0.58)
 
-# Inside-out expanding grasp angles (larger finger_joint = more closed)
+# Inside-out expanding grasp angles (larger finger_joint = more closed) & inward ring-rim pinch angle
 INSIDE_GRASP_INIT_JOINT_RAD: float = 0.775
 INSIDE_GRASP_EXPAND_JOINT_RAD: float = 0.720
+RING_PINCH_JOINT_RAD: float = 0.714
 
 UR12E_ARM_JOINT_NAMES: tuple[str, ...] = (
     "shoulder_pan_joint",

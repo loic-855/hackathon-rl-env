@@ -23,7 +23,7 @@ from isaaclab_physx.sim.schemas import PhysxCollisionCfg, PhysxRigidBodyCfg, Phy
 from . import FORGIS_ASSETS_DIR
 
 GearSize = Literal["130mm", "140mm", "150mm", "160mm"]
-GearPart = Literal["carrier", "planet", "sun"]
+GearPart = Literal["carrier", "planet", "sun", "ring"]
 
 GEAR_SIZES: tuple[GearSize, ...] = ("130mm", "140mm", "150mm", "160mm")
 GEARS_DATA_DIR: pathlib.Path = FORGIS_ASSETS_DIR / "gears"
@@ -42,9 +42,15 @@ class GearKitSpec:
     peg_orbit_radius_m: float
     gear_height_m: float
     sun_teeth: int
+    ring_teeth: int
+    ring_outer_radius_m: float
+    ring_tip_radius_m: float
+    sun_tip_phase_rad: float
+    ring_tip_phase_rad: float
     mass_carrier_kg: float
     mass_planet_kg: float
     mass_sun_kg: float
+    mass_ring_kg: float
 
     @property
     def peg_local_xy(self) -> tuple[tuple[float, float], ...]:
@@ -63,11 +69,25 @@ class GearKitSpec:
     def tooth_pitch_rad(self) -> float:
         return (2.0 * math.pi) / float(self.sun_teeth)
 
+    @property
+    def ring_tooth_pitch_rad(self) -> float:
+        return (2.0 * math.pi) / float(self.ring_teeth)
+
+    @property
+    def ring_grasp_radius_m(self) -> float:
+        """Radial midpoint [m] of the ring gear rim wall (between internal tips and OD)."""
+        return 0.5 * (self.ring_outer_radius_m + self.ring_tip_radius_m)
+
     def stl_path(self, part: GearPart) -> pathlib.Path:
         return GEARS_DATA_DIR / self.size_key / f"{part}.stl"
 
     def part_mass_kg(self, part: GearPart) -> float:
-        return {"carrier": self.mass_carrier_kg, "planet": self.mass_planet_kg, "sun": self.mass_sun_kg}[part]
+        return {
+            "carrier": self.mass_carrier_kg,
+            "planet": self.mass_planet_kg,
+            "sun": self.mass_sun_kg,
+            "ring": self.mass_ring_kg,
+        }[part]
 
 
 # Smallest to biggest: red 130mm, green 140mm, black 150mm, yellow 160mm.
@@ -80,9 +100,15 @@ GEAR_KITS: dict[GearSize, GearKitSpec] = {
         peg_orbit_radius_m=0.038,
         gear_height_m=0.016,
         sun_teeth=19,
+        ring_teeth=57,
+        ring_outer_radius_m=0.065,
+        ring_tip_radius_m=0.055,
+        sun_tip_phase_rad=-0.08267,
+        ring_tip_phase_rad=-0.02756,
         mass_carrier_kg=89.47e-6 * _GEAR_DENSITY_KG_M3,
         mass_planet_kg=10.75e-6 * _GEAR_DENSITY_KG_M3,
         mass_sun_kg=10.75e-6 * _GEAR_DENSITY_KG_M3,
+        mass_ring_kg=48.13e-6 * _GEAR_DENSITY_KG_M3,
     ),
     "140mm": GearKitSpec(
         size_key="140mm",
@@ -92,9 +118,15 @@ GEAR_KITS: dict[GearSize, GearKitSpec] = {
         peg_orbit_radius_m=0.040,
         gear_height_m=0.016,
         sun_teeth=20,
+        ring_teeth=60,
+        ring_outer_radius_m=0.070,
+        ring_tip_radius_m=0.058,
+        sun_tip_phase_rad=0.0,
+        ring_tip_phase_rad=0.05236,
         mass_carrier_kg=102.16e-6 * _GEAR_DENSITY_KG_M3,
         mass_planet_kg=12.65e-6 * _GEAR_DENSITY_KG_M3,
         mass_sun_kg=12.65e-6 * _GEAR_DENSITY_KG_M3,
+        mass_ring_kg=64.34e-6 * _GEAR_DENSITY_KG_M3,
     ),
     "150mm": GearKitSpec(
         size_key="150mm",
@@ -104,9 +136,15 @@ GEAR_KITS: dict[GearSize, GearKitSpec] = {
         peg_orbit_radius_m=0.044,
         gear_height_m=0.016,
         sun_teeth=22,
+        ring_teeth=66,
+        ring_outer_radius_m=0.0745,
+        ring_tip_radius_m=0.064,
+        sun_tip_phase_rad=0.14280,
+        ring_tip_phase_rad=0.0,
         mass_carrier_kg=131.42e-6 * _GEAR_DENSITY_KG_M3,
         mass_planet_kg=16.75e-6 * _GEAR_DENSITY_KG_M3,
         mass_sun_kg=16.75e-6 * _GEAR_DENSITY_KG_M3,
+        mass_ring_kg=58.91e-6 * _GEAR_DENSITY_KG_M3,
     ),
     "160mm": GearKitSpec(
         size_key="160mm",
@@ -116,9 +154,15 @@ GEAR_KITS: dict[GearSize, GearKitSpec] = {
         peg_orbit_radius_m=0.048,
         gear_height_m=0.016,
         sun_teeth=24,
+        ring_teeth=72,
+        ring_outer_radius_m=0.080,
+        ring_tip_radius_m=0.070,
+        sun_tip_phase_rad=0.0,
+        ring_tip_phase_rad=0.04363,
         mass_carrier_kg=150.06e-6 * _GEAR_DENSITY_KG_M3,
         mass_planet_kg=21.26e-6 * _GEAR_DENSITY_KG_M3,
         mass_sun_kg=21.26e-6 * _GEAR_DENSITY_KG_M3,
+        mass_ring_kg=59.87e-6 * _GEAR_DENSITY_KG_M3,
     ),
 }
 
@@ -220,8 +264,9 @@ def make_kit_collection_cfg(
     *,
     staging_xy: tuple[float, float],
     staging_z: float,
+    include_ring: bool = False,
 ) -> RigidObjectCollectionCfg:
-    """Build a ``RigidObjectCollectionCfg`` for one compatible kit (loose carrier, 4 planets, sun)."""
+    """Build a ``RigidObjectCollectionCfg`` for one compatible kit (loose carrier, 4 planets, sun, optional ring)."""
     spec = GEAR_KITS[size]
     sx, sy = staging_xy
     objects: dict[str, RigidObjectCfg] = {
@@ -246,6 +291,13 @@ def make_kit_collection_cfg(
         size,
         "sun",
         f"{{ENV_REGEX_NS}}/Gear_{size}_Sun",
-        pos=(sx, sy, staging_z + 0.045 - spec.gear_half_height_m),
+        pos=(sx, sy, staging_z + (spec.plate_thickness_m if include_ring else 0.045 - spec.gear_half_height_m)),
     )
+    if include_ring:
+        objects[f"gear_{size}_ring"] = make_gear_part_cfg(
+            size,
+            "ring",
+            f"{{ENV_REGEX_NS}}/Gear_{size}_Ring",
+            pos=(sx, sy, staging_z + 0.045 - spec.gear_half_height_m),
+        )
     return RigidObjectCollectionCfg(rigid_objects=objects)
