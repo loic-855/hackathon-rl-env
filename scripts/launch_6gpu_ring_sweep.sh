@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# Launch 6 parallel 2048-env ring-gear RL runs across a 6-GPU node (detached via nohup, no tmux needed)
+# Launch 6 parallel 1024-env ring-gear RL runs across a 6-GPU node (detached via nohup, no tmux needed)
 # streaming live to WandB project "ring-gear-insertion".
 #
 # Usage (from /workspace/gear-assembly/forgis):
 #   bash scripts/launch_6gpu_ring_sweep.sh           # Launch all 6 GPUs in background
 #   bash scripts/launch_6gpu_ring_sweep.sh --stop    # Stop all 6 background runs cleanly
-#   NUM_ENVS=2048 MAX_ITERS=2000 bash scripts/launch_6gpu_ring_sweep.sh
+#   NUM_ENVS=1024 MAX_ITERS=2000 bash scripts/launch_6gpu_ring_sweep.sh
 
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LOG_DIR="$REPO_DIR/logs/ring_sweep_stdout"
 PID_FILE="$LOG_DIR/pids.txt"
-NUM_ENVS="${NUM_ENVS:-2048}"
+NUM_ENVS="${NUM_ENVS:-1024}"
 MAX_ITERS="${MAX_ITERS:-2000}"
 WANDB_PROJECT="${WANDB_PROJECT:-ring-gear-insertion}"
 
@@ -57,11 +57,11 @@ for gpu in 0 1 2 3 4 5; do
   logfile="$LOG_DIR/${name}.log"
   stagger=$((gpu * 10))
 
-  run_id="$(python3 -c 'import secrets; print(secrets.token_hex(4))')"
+  run_id="$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 
   # setsid + nohup keeps each GPU run alive after SSH disconnect in its own process group.
-  # Use --device cuda:$gpu directly (avoid CUDA_VISIBLE_DEVICES, which conflicts with Omniverse GPU enumeration).
-  nohup setsid bash -lc "cd '$REPO_DIR' && sleep $stagger && WANDB_RUN_ID=$run_id uv run --extra isaacsim --extra wandb isaaclab train \
+  # Unset container-default CUDA_VISIBLE_DEVICES=0 so all GPUs are visible and --device cuda:$gpu binds cleanly.
+  nohup setsid bash -lc "cd '$REPO_DIR' && unset CUDA_VISIBLE_DEVICES && sleep $stagger && WANDB_RUN_ID=$run_id uv run --extra isaacsim --extra wandb isaaclab train \
     --rl_library rsl_rl \
     --task Forgis-Balance-Ring-Gear \
     --num_envs $NUM_ENVS \

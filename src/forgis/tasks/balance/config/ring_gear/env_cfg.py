@@ -23,6 +23,7 @@ from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
+from isaaclab_physx.physics.physx_manager_cfg import PhysxCfg
 
 from forgis.assets.gears import GearSize, make_kit_collection_cfg
 from forgis.assets.ur12e_cell import (
@@ -244,7 +245,20 @@ class RingEnvCfg(ManagerBasedRLEnvCfg):
 
     decimation: int = 6
     episode_length_s: float = 10.0
-    sim: SimulationCfg = SimulationCfg(dt=1.0 / 120.0, render_interval=6)
+    sim: SimulationCfg = SimulationCfg(
+        dt=1.0 / 120.0,
+        render_interval=6,
+        physics=PhysxCfg(
+            gpu_max_rigid_patch_count=1 << 20,  # 1,048,576 patches (>4x 247k peak)
+            gpu_max_rigid_contact_count=1 << 23,  # 8,388,608 contacts
+            gpu_collision_stack_size=1 << 29,  # 512 MB (>3x 165 MB peak, fits 24 GB A10G)
+            gpu_found_lost_pairs_capacity=1 << 23,
+            gpu_found_lost_aggregate_pairs_capacity=1 << 25,
+            gpu_total_aggregate_pairs_capacity=1 << 22,
+            gpu_heap_capacity=1 << 28,  # 256 MB
+            gpu_temp_buffer_capacity=1 << 26,  # 64 MB
+        ),
+    )
     scene: RingSceneCfg = RingSceneCfg(num_envs=1, env_spacing=5.0)
     actions: RingActionsCfg = RingActionsCfg()
     observations: RingObservationsCfg = RingObservationsCfg()
@@ -257,18 +271,3 @@ class RingEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.render_interval = self.decimation
         self.viewer.eye = SUN_GEAR_VIEWER_EYE
         self.viewer.lookat = SUN_GEAR_VIEWER_LOOKAT
-
-        physx = getattr(self.sim, "physx", None) or getattr(self.sim, "physics_cfg", None)
-        if physx is not None:
-            for attr, val in (
-                ("gpu_max_rigid_patch_count", 1 << 21),
-                ("gpu_max_rigid_contact_count", 1 << 24),
-                ("gpu_collision_stack_size", 1 << 30),
-                ("gpu_found_lost_pairs_capacity", 1 << 23),
-                ("gpu_found_lost_aggregate_pairs_capacity", 1 << 23),
-                ("gpu_total_aggregate_pairs_capacity", 1 << 23),
-                ("gpu_heap_capacity", 1 << 29),
-                ("gpu_temp_buffer_capacity", 1 << 27),
-            ):
-                if hasattr(physx, attr):
-                    setattr(physx, attr, val)
