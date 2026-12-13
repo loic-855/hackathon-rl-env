@@ -7,11 +7,6 @@ import gymnasium as gym
 
 from . import agents
 
-##
-# Register Gym environments.
-##
-
-
 gym.register(
     id="Forgis-Balance-Sun-Gear",
     entry_point=f"{__name__}.env:SunGearEnv",
@@ -21,6 +16,5 @@ gym.register(
         "default_agent": "rsl_rl",
         "rsl_rl_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:PPORunnerCfg",
         "rsl_rl_ppo_cfg_entry_point": f"{agents.__name__}.rsl_rl_ppo_cfg:PPORunnerCfg",
-        "rsl_rl_distillation_cfg_entry_point": f"{agents.__name__}.rsl_rl_distillation_cfg:DistillationRunnerCfg",
     },
 )

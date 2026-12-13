@@ -12,7 +12,7 @@ from isaaclab_rl.rsl_rl import RslRlMLPModelCfg, RslRlOnPolicyRunnerCfg, RslRlPp
 
 @configclass
 class PPORunnerCfg(RslRlOnPolicyRunnerCfg):
-    """Asymmetric Actor-Critic PPO hyperparameters tuned for 20 Hz contact-rich sun-gear insertion."""
+    """Asymmetric Actor-Critic PPO hyperparameters for 20 Hz sun-gear insertion."""
 
     num_steps_per_env = 32
     max_iterations = 1500
