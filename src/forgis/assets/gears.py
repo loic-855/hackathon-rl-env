@@ -180,7 +180,7 @@ def make_gear_part_cfg(
     static_friction: float = 0.30,
     dynamic_friction: float = 0.25,
     sdf_resolution: int = 128,
-    contact_offset: float = 0.0005,
+    contact_offset: float = 0.00015,
 ) -> RigidObjectCfg:
     """Build a PhysX SDF ``RigidObjectCfg`` for one gear part."""
     spec = GEAR_KITS[size]

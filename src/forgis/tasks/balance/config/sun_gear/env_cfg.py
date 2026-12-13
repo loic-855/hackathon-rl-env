@@ -251,3 +251,19 @@ class BalanceEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.render_interval = self.decimation
         self.viewer.eye = SUN_GEAR_VIEWER_EYE
         self.viewer.lookat = SUN_GEAR_VIEWER_LOOKAT
+
+        # Configure PhysX GPU memory capacities BEFORE launch_simulation() creates PxScene (sized for 4096 envs on L40S)
+        physx = getattr(self.sim, "physx", None) or getattr(self.sim, "physics_cfg", None)
+        if physx is not None:
+            for attr, val in (
+                ("gpu_max_rigid_patch_count", 1 << 21),  # 2,097,152 patches (>3x 638k peak)
+                ("gpu_max_rigid_contact_count", 1 << 24),  # 16,777,216 contacts
+                ("gpu_collision_stack_size", 1 << 30),  # 1 GB (>2.5x 399 MB peak; ~2% of 48 GB L40S)
+                ("gpu_found_lost_pairs_capacity", 1 << 23),
+                ("gpu_found_lost_aggregate_pairs_capacity", 1 << 23),
+                ("gpu_total_aggregate_pairs_capacity", 1 << 23),
+                ("gpu_heap_capacity", 1 << 29),  # 512 MB
+                ("gpu_temp_buffer_capacity", 1 << 27),  # 128 MB
+            ):
+                if hasattr(physx, attr):
+                    setattr(physx, attr, val)
