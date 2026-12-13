@@ -37,7 +37,7 @@ def compute_next_xy_radius_m(
 
 def adaptive_carrier_xy_curriculum(
     env: ManagerBasedRLEnv,
-    env_ids: Sequence[int] | torch.Tensor,
+    env_ids: Sequence[int] | slice | torch.Tensor | None,
     *,
     min_radius_m: float = 0.002,
     max_radius_m: float = 0.008,
@@ -53,11 +53,14 @@ def adaptive_carrier_xy_curriculum(
     from .d6_mount import get_sun_gear_state
 
     state = get_sun_gear_state(env)
-    ids = (
-        env_ids.to(device=env.device, dtype=torch.long)
-        if isinstance(env_ids, torch.Tensor)
-        else torch.as_tensor(list(env_ids), device=env.device, dtype=torch.long)
-    )
+    if env_ids is None:
+        ids = torch.arange(env.num_envs, device=env.device, dtype=torch.long)
+    elif isinstance(env_ids, slice):
+        ids = torch.arange(env.num_envs, device=env.device, dtype=torch.long)[env_ids]
+    elif isinstance(env_ids, torch.Tensor):
+        ids = env_ids.to(device=env.device, dtype=torch.long)
+    else:
+        ids = torch.as_tensor(list(env_ids), device=env.device, dtype=torch.long)
     state.harvest_completed_episodes(env, ids)
 
     last_update_count = int(getattr(state, "_last_curriculum_episode_count", 0))

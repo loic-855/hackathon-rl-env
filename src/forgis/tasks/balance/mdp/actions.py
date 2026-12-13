@@ -180,13 +180,15 @@ class CartesianServoAction(ActionTerm):
     def processed_actions(self) -> torch.Tensor:
         return self._processed_actions
 
-    def reset(self, env_ids: Sequence[int] | None = None) -> None:
+    def reset(self, env_ids: Sequence[int] | slice | None = None) -> None:
         import torch
 
         from .d6_mount import as_torch
 
         if env_ids is None:
             ids = self._env_arange
+        elif isinstance(env_ids, slice):
+            ids = self._env_arange[env_ids]
         elif isinstance(env_ids, torch.Tensor):
             ids = env_ids.to(device=self.device, dtype=torch.long)
         else:
