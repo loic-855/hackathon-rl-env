@@ -251,7 +251,8 @@ def make_gear_part_cfg(
     pos: tuple[float, float, float] = (0.0, 0.0, 0.0),
     rot_xyzw: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0),
     kinematic: bool = False,
-    sdf_resolution: int = 128,
+    sdf_resolution: int = 256,
+    contact_offset: float = 0.0005,
     static_friction: float = 0.75,
     dynamic_friction: float = 0.75,
 ):
@@ -291,7 +292,7 @@ def make_gear_part_cfg(
                 solver_velocity_iteration_count=1,
             )
         )
-        collision_props.append(PhysxCollisionCfg(contact_offset=0.002, rest_offset=0.0))
+        collision_props.append(PhysxCollisionCfg(contact_offset=float(contact_offset), rest_offset=0.0))
         mesh_collision_props.append(PhysxSDFMeshCfg(sdf_resolution=int(sdf_resolution)))
     except ImportError:
         mesh_collision_props.append(sim_utils.UsdPhysicsMeshCollisionCfg(approximation="convexDecomposition"))
@@ -326,9 +327,9 @@ def make_gear_kit_cfgs(
     env_prefix: str = "{ENV_REGEX_NS}",
     include_ring: bool = True,
     carrier_kinematic: bool = False,
-    staging_origin_xy: tuple[float, float] = (0.0, -0.90),
-    staging_z: float = -0.020,
-    sdf_resolution: int = 128,
+    staging_origin_xy: tuple[float, float] = (0.0, 1.20),
+    staging_z: float = 0.005,
+    sdf_resolution: int = 256,
 ) -> dict[str, object]:
     """Return a dict of ``RigidObjectCfg`` for one complete gear kit (carrier, 4 planets, sun, optional ring).
 
@@ -359,7 +360,7 @@ def make_gear_kit_cfgs(
         size,
         "sun",
         f"{env_prefix}/Gear_{size}_Sun",
-        pos=(sx + 0.22, sy, staging_z),
+        pos=(sx, sy, staging_z + 0.045 - spec.gear_half_height_m),
         sdf_resolution=sdf_resolution,
     )
     if include_ring:
@@ -371,6 +372,32 @@ def make_gear_kit_cfgs(
             sdf_resolution=sdf_resolution,
         )
     return cfgs
+
+
+def make_single_kit_collection_cfg(
+    size: GearSize,
+    *,
+    env_prefix: str = "{ENV_REGEX_NS}",
+    include_ring: bool = False,
+    carrier_kinematic: bool = False,
+    staging_origin_xy: tuple[float, float] = (0.0, 1.20),
+    staging_z: float = 0.005,
+    sdf_resolution: int = 256,
+):
+    """Build a ``RigidObjectCollectionCfg`` containing ONLY one compatible gear kit (no unused gears)."""
+    from isaaclab.assets import RigidObjectCollectionCfg
+
+    return RigidObjectCollectionCfg(
+        rigid_objects=make_gear_kit_cfgs(
+            size,
+            env_prefix=env_prefix,
+            include_ring=include_ring,
+            carrier_kinematic=carrier_kinematic,
+            staging_origin_xy=staging_origin_xy,
+            staging_z=staging_z,
+            sdf_resolution=sdf_resolution,
+        )
+    )
 
 
 def make_gear_collection_cfg(
