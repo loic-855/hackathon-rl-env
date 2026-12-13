@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import math
 import pathlib
 import struct
 from typing import Literal, Sequence
@@ -73,6 +74,21 @@ class GearKitSpec:
     @property
     def gear_half_height_m(self) -> float:
         return 0.5 * self.gear_height_m
+
+    @property
+    def planet_top_z_m(self) -> float:
+        """Height [m] of seated planet top face above carrier bottom (collar + gear height)."""
+        return self.planet_seat_z_m + self.gear_height_m
+
+    @property
+    def sun_seat_z_m(self) -> float:
+        """Height [m] of seated sun bottom face above carrier bottom (carrier plate top face)."""
+        return self.carrier_plate_thickness_m
+
+    @property
+    def tooth_pitch_rad(self) -> float:
+        """Angular pitch [rad] between adjacent sun/planet teeth (2*pi / z_S)."""
+        return (2.0 * math.pi) / float(self.sun_teeth)
 
     def stl_path(self, part: GearPart) -> pathlib.Path:
         return GEARS_DATA_DIR / self.size_key / f"{part}.stl"
@@ -251,10 +267,10 @@ def make_gear_part_cfg(
     pos: tuple[float, float, float] = (0.0, 0.0, 0.0),
     rot_xyzw: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0),
     kinematic: bool = False,
-    sdf_resolution: int = 256,
+    sdf_resolution: int = 160,
     contact_offset: float = 0.0005,
-    static_friction: float = 0.75,
-    dynamic_friction: float = 0.75,
+    static_friction: float = 0.30,
+    dynamic_friction: float = 0.25,
 ):
     """Build a simulation-ready Isaac Lab 3.0 ``RigidObjectCfg`` for one gear part.
 
@@ -329,7 +345,11 @@ def make_gear_kit_cfgs(
     carrier_kinematic: bool = False,
     staging_origin_xy: tuple[float, float] = (0.0, 1.20),
     staging_z: float = 0.005,
-    sdf_resolution: int = 256,
+    sdf_resolution: int = 160,
+    static_friction: float = 0.30,
+    dynamic_friction: float = 0.25,
+    carrier_static_friction: float = 0.50,
+    carrier_dynamic_friction: float = 0.45,
 ) -> dict[str, object]:
     """Return a dict of ``RigidObjectCfg`` for one complete gear kit (carrier, 4 planets, sun, optional ring).
 
@@ -347,6 +367,8 @@ def make_gear_kit_cfgs(
         pos=(sx, sy, staging_z),
         kinematic=carrier_kinematic,
         sdf_resolution=sdf_resolution,
+        static_friction=carrier_static_friction,
+        dynamic_friction=carrier_dynamic_friction,
     )
     for p_idx, (px, py) in enumerate(spec.peg_local_xy):
         cfgs[f"gear_{size}_planet_{p_idx}"] = make_gear_part_cfg(
@@ -355,6 +377,8 @@ def make_gear_kit_cfgs(
             f"{env_prefix}/Gear_{size}_Planet_{p_idx}",
             pos=(sx + px, sy + py, staging_z + spec.planet_seat_z_m + 0.0005),
             sdf_resolution=sdf_resolution,
+            static_friction=static_friction,
+            dynamic_friction=dynamic_friction,
         )
     cfgs[f"gear_{size}_sun"] = make_gear_part_cfg(
         size,
@@ -362,6 +386,8 @@ def make_gear_kit_cfgs(
         f"{env_prefix}/Gear_{size}_Sun",
         pos=(sx, sy, staging_z + 0.045 - spec.gear_half_height_m),
         sdf_resolution=sdf_resolution,
+        static_friction=static_friction,
+        dynamic_friction=dynamic_friction,
     )
     if include_ring:
         cfgs[f"gear_{size}_ring"] = make_gear_part_cfg(
@@ -370,6 +396,8 @@ def make_gear_kit_cfgs(
             f"{env_prefix}/Gear_{size}_Ring",
             pos=(sx - 0.22, sy, staging_z),
             sdf_resolution=sdf_resolution,
+            static_friction=static_friction,
+            dynamic_friction=dynamic_friction,
         )
     return cfgs
 
@@ -382,7 +410,11 @@ def make_single_kit_collection_cfg(
     carrier_kinematic: bool = False,
     staging_origin_xy: tuple[float, float] = (0.0, 1.20),
     staging_z: float = 0.005,
-    sdf_resolution: int = 256,
+    sdf_resolution: int = 160,
+    static_friction: float = 0.30,
+    dynamic_friction: float = 0.25,
+    carrier_static_friction: float = 0.50,
+    carrier_dynamic_friction: float = 0.45,
 ):
     """Build a ``RigidObjectCollectionCfg`` containing ONLY one compatible gear kit (no unused gears)."""
     from isaaclab.assets import RigidObjectCollectionCfg
@@ -396,6 +428,10 @@ def make_single_kit_collection_cfg(
             staging_origin_xy=staging_origin_xy,
             staging_z=staging_z,
             sdf_resolution=sdf_resolution,
+            static_friction=static_friction,
+            dynamic_friction=dynamic_friction,
+            carrier_static_friction=carrier_static_friction,
+            carrier_dynamic_friction=carrier_dynamic_friction,
         )
     )
 

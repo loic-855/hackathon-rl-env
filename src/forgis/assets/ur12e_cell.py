@@ -68,15 +68,57 @@ PLATEAU_POS: tuple[float, float, float] = (
 
 GROUND_PLANE_Z: float = min(BASE_PLATE_BOTTOM_Z, PLATEAU_BOTTOM_Z)  # -0.020 m
 
-# Default sun-gear insertion scene targets (table center, TCP 45 mm over table)
+# Default sun-gear insertion scene targets (table center, TCP 45 mm nominal / 3-8 mm sun hover above planets)
 TABLE_CENTER_XY: tuple[float, float] = (PLATEAU_POS[0], PLATEAU_POS[1])  # (0.0, 1.20)
-TCP_HEIGHT_OVER_TABLE_M: float = 0.045  # 45 mm above plateau top
+TCP_HEIGHT_OVER_TABLE_M: float = 0.045  # Legacy nominal height (45 mm above plateau top)
 TCP_TARGET_POS: tuple[float, float, float] = (
     TABLE_CENTER_XY[0],
     TABLE_CENTER_XY[1],
     PLATEAU_TOP_Z + TCP_HEIGHT_OVER_TABLE_M,  # +0.050 m
 )
-CARRIER_XY_RADIUS_M: float = 0.010  # 10 mm radius disk under TCP
+CARRIER_XY_RADIUS_M: float = 0.010  # 10 mm radius disk (curriculum operates inside 2 -> 8 mm)
+
+# Size-blind universal seated TCP reference height above plateau top [m]:
+# Midpoint between 130/140mm (6 mm plate + 8 mm half-gear = 14.0 mm) and 150/160mm (7 + 8 = 15.0 mm).
+NOMINAL_SUN_SEAT_TCP_Z_OVER_TABLE_M: float = 0.0145
+
+# Close-up meshing camera preset (frames carrier + 4 planets + sun teeth at table center)
+SUN_GEAR_VIEWER_EYE: tuple[float, float, float] = (0.22, 0.96, 0.16)
+SUN_GEAR_VIEWER_LOOKAT: tuple[float, float, float] = (0.0, 1.20, 0.022)
+
+# Compliant 6-DoF D6 spring-damper parameters modeling the passive flex of 3D-printed pink fingertips
+# expanded at 80 N inside the Ø 22 mm central sun-gear bore (stiffness, damping, symmetric hard limit).
+D6_MOUNT_LIN_STIFFNESS_N_M: tuple[float, float, float] = (4000.0, 4000.0, 6000.0)
+D6_MOUNT_LIN_DAMPING_NS_M: tuple[float, float, float] = (80.0, 80.0, 120.0)
+D6_MOUNT_LIN_LIMIT_M: tuple[float, float, float] = (0.0025, 0.0025, 0.0030)
+
+D6_MOUNT_ROT_STIFFNESS_NM_RAD: tuple[float, float, float] = (5.0, 5.0, 15.0)
+D6_MOUNT_ROT_DAMPING_NMS_RAD: tuple[float, float, float] = (0.20, 0.20, 0.40)
+D6_MOUNT_ROT_LIMIT_RAD: tuple[float, float, float] = (
+    math.radians(4.0),
+    math.radians(4.0),
+    math.radians(8.0),
+)
+
+# Static per-env grasp eccentricity / tilt sampling bounds applied to D6 mount once at startup
+D6_GRASP_ECC_XY_M: float = 0.0008  # ±0.8 mm lateral bore grasp offset
+D6_GRASP_ECC_Z_M: float = 0.0010  # ±1.0 mm axial bore grasp offset
+D6_GRASP_ECC_TILT_RAD: float = math.radians(1.0)  # ±1.0 deg roll/pitch grasp tilt
+
+# Gripper finger link names whose collisions against the held sun gear are filtered when D6 mount is active
+ROBOTIQ_FINGER_LINK_NAMES: tuple[str, ...] = (
+    "left_inner_finger",
+    "right_inner_finger",
+    "left_inner_finger_pad",
+    "right_inner_finger_pad",
+    "left_inner_knuckle",
+    "right_inner_knuckle",
+    "left_outer_finger",
+    "right_outer_finger",
+    "left_outer_knuckle",
+    "right_outer_knuckle",
+    "robotiq_arg2f_base_link",
+)
 
 # Top-down wrist_3_link orientation quaternion [x, y, z, w] for UR10e/UR12e + Robotiq 2F-140
 TOP_DOWN_WRIST_QUAT_XYZW: tuple[float, float, float, float] = (

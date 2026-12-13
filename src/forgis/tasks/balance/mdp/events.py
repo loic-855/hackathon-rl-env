@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: BSD-3-Clause
 
-"""Reset events and scene setter for the Forgis UR12e + Robotiq 2F-140 planetary gear cell."""
+"""Reset events and fast warm-start scene setter for the Forgis UR12e + Robotiq 2F-140 gear cell."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Sequence
 import torch
 
 import isaaclab.sim as sim_utils
-import isaaclab.utils.math as math_utils
 from isaaclab.managers import EventTermCfg, ManagerTermBase, SceneEntityCfg
 
 from forgis.assets.gears import GEAR_KITS, GEAR_SIZES, GearSize, compute_sun_gear_scene_layout
@@ -22,12 +21,25 @@ from forgis.assets.ur12e_cell import (
     CARRIER_XY_RADIUS_M,
     INSIDE_GRASP_EXPAND_JOINT_RAD,
     INSIDE_GRASP_INIT_JOINT_RAD,
+    NOMINAL_SUN_SEAT_TCP_Z_OVER_TABLE_M,
     PLATEAU_TOP_Z,
     TABLE_CENTER_XY,
     TCP_HEIGHT_OVER_TABLE_M,
     TOP_DOWN_WRIST_QUAT_XYZW,
     UR12E_ARM_JOINT_NAMES,
     WRIST_TO_TCP_Z_M,
+)
+
+from .d6_mount import (
+    KitCollectionBinding,
+    SunGearRuntimeState,
+    as_torch,
+    axis_angle_from_quat_xyzw,
+    quat_apply_xyzw,
+    quat_conj_xyzw,
+    quat_from_yaw_xyzw,
+    quat_mul_xyzw,
+    yaw_from_quat_xyzw,
 )
 
 if TYPE_CHECKING:
@@ -49,9 +61,7 @@ def _skew_symmetric(v: torch.Tensor) -> torch.Tensor:
 
 def _quat_from_yaw_xyzw(yaw: torch.Tensor) -> torch.Tensor:
     """Convert 1D yaw angles [rad] to XYZW unit quaternions of shape ``(B, 4)``."""
-    half = 0.5 * yaw
-    zeros = torch.zeros_like(half)
-    return torch.stack((zeros, zeros, torch.sin(half), torch.cos(half)), dim=-1)
+    return quat_from_yaw_xyzw(yaw)
 
 
 def _dls_ik_step(jacobian: torch.Tensor, delta_pose: torch.Tensor, damping: float = 0.05) -> torch.Tensor:
@@ -97,21 +107,22 @@ def _set_robot_targets(
 
 
 class SunGearSceneSetter(ManagerTermBase):
-    """Reset event that sets up the UR12e + inside-out Robotiq 2F-140 and active compatible gear kit.
+    """Fast GPU-vectorized reset event for the size-blind loose-carrier sun-gear insertion task.
 
-    Only the active compatible kit for each environment is spawned (zero unused gears on the side).
     On each reset of ``env_ids``:
-    1. Solves vectorized damped-least-squares IK so the slim pink inside-out Robotiq 2F-140 TCP sits
-       exactly ``tcp_height_over_table_m`` (45 mm) above the table at ``table_center_xy``, pointing
-       straight down, with fingers initially closed inside the uniform ``Ø 22 mm`` central bore.
-    2. Places the active carrier on the table with its center uniformly sampled inside a disk of
-       radius ``carrier_xy_radius_m`` (10 mm) under the TCP.
-    3. Places the 4 compatible planets seated on the carrier pegs, each with an independently
-       randomized Z-rotation in ``[0, 2*pi)``.
-    4. Places the compatible sun gear centered around the slim pink fingertips right in its middle
-       at the achieved TCP, with an independently randomized Z-rotation in ``[0, 2*pi)``.
-    5. Commands the fingers to **expand outward** (``inside_grasp_expand_joint_rad < init``) so the
-       fingers push outward against the inside wall of the ``Ø 22 mm`` bore and hold the sun gear.
+    1. Solves O(1) warm-start DLS IK (caching nominal ``q_home`` once on the first reset, then running
+       just ``warm_ik_iterations`` vectorized steps) to place the TCP with sun bottom ``U(3, 8) mm``
+       above the active kit's planet tops and randomized ``wrist_3_joint`` yaw in ``[-pi/2, +pi/2]``.
+    2. Places the loose dynamic carrier on the table with its center uniformly sampled inside the
+       live curriculum disk (``2.0 -> 8.0 mm``) around the fixed pre-contact vision estimate
+       ``p_goal_est_xy`` and carrier yaw in ``[0, pi/2)``.
+    3. Places the 4 compatible dynamic planets seated on the carrier pegs with independent ``[0, 2*pi)``
+       Z-rotations.
+    4. Places the compatible sun gear at the **exact zero-preload D6 mount pose** derived from
+       ``(eef_pos_w, eef_quat_w, mount_local_pos0, mount_local_quat0)`` so step 0 has zero spring tension
+       even with per-env grasp eccentricity/tilt and arbitrary wrist yaw.
+    5. Keeps the visual slim pink inside-out fingertips posed at ``inside_grasp_expand_joint_rad``
+       inside the Ø 22 mm bore and resets the shared ``SunGearRuntimeState`` wrench/metric buffers.
     """
 
     def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv) -> None:
@@ -124,8 +135,17 @@ class SunGearSceneSetter(ManagerTermBase):
         self.table_center_xy: tuple[float, float] = tuple(params.get("table_center_xy", TABLE_CENTER_XY))
         self.table_top_z: float = float(params.get("table_top_z", PLATEAU_TOP_Z))
         self.tcp_height_over_table_m: float = float(params.get("tcp_height_over_table_m", TCP_HEIGHT_OVER_TABLE_M))
+        self.sun_hover_clearance_range_m: tuple[float, float] = tuple(
+            params.get("sun_hover_clearance_range_m", (0.003, 0.008))
+        )
         self.carrier_xy_radius_m: float = float(params.get("carrier_xy_radius_m", CARRIER_XY_RADIUS_M))
-        self.carrier_yaw_range: tuple[float, float] = tuple(params.get("carrier_yaw_range", (0.0, 0.0)))
+        self.use_curriculum_xy_radius: bool = bool(params.get("use_curriculum_xy_radius", True))
+        self.init_curriculum_xy_radius_m: float = float(params.get("init_curriculum_xy_radius_m", 0.002))
+        self.carrier_yaw_range: tuple[float, float] = tuple(params.get("carrier_yaw_range", (0.0, 0.5 * math.pi)))
+        self.wrist_yaw_init_range: tuple[float, float] = tuple(
+            params.get("wrist_yaw_init_range", (-0.5 * math.pi, 0.5 * math.pi))
+        )
+        self.table_z_noise_m: float = float(params.get("table_z_noise_m", 0.0015))
         self.planet_settle_clearance_m: float = float(params.get("planet_settle_clearance_m", 0.0002))
         self.inside_grasp_init_joint_rad: float = float(
             params.get("inside_grasp_init_joint_rad", INSIDE_GRASP_INIT_JOINT_RAD)
@@ -134,6 +154,7 @@ class SunGearSceneSetter(ManagerTermBase):
             params.get("inside_grasp_expand_joint_rad", INSIDE_GRASP_EXPAND_JOINT_RAD)
         )
         self.max_ik_iterations: int = int(params.get("max_ik_iterations", 40))
+        self.warm_ik_iterations: int = int(params.get("warm_ik_iterations", 4))
         self.ik_damping: float = float(params.get("ik_damping", 0.05))
         self.ik_max_step_rad: float = float(params.get("ik_max_step_rad", 0.25))
 
@@ -166,9 +187,9 @@ class SunGearSceneSetter(ManagerTermBase):
             elif "finger_joint" in jname or "outer_knuckle_joint" in jname:
                 self.finger_joint_groups["pos"].append(int(jid))
 
-        # Discover active per-size RigidObjectCollections (kit_130mm, kit_140mm, kit_150mm, kit_160mm)
-        # and map each kit's local instance index -> global env_id (zero unused gears spawned anywhere!).
+        # Discover active per-size RigidObjectCollections (kit_130mm..kit_160mm)
         self.kit_entries: list[dict[str, object]] = []
+        kit_bindings: list[KitCollectionBinding] = []
         self.active_sizes: list[GearSize] = [GEAR_SIZES[0]] * env.num_envs
         size_to_global_idx = {s: i for i, s in enumerate(GEAR_SIZES)}
         self.active_size_indices = torch.zeros(env.num_envs, device=env.device, dtype=torch.long)
@@ -192,18 +213,36 @@ class SunGearSceneSetter(ManagerTermBase):
                 kit_env_ids.append(int(m.group(1)))
 
             env_id_to_local = {eid: loc for loc, eid in enumerate(kit_env_ids)}
-            for eid in kit_env_ids:
+            env_to_local_t = torch.full((env.num_envs,), -1, device=env.device, dtype=torch.long)
+            for eid, loc in env_id_to_local.items():
                 self.active_sizes[eid] = size
                 self.active_size_indices[eid] = size_to_global_idx[size]
+                env_to_local_t[eid] = loc
 
+            global_ids_t = torch.tensor(kit_env_ids, device=env.device, dtype=torch.long)
+            local_ids_t = torch.arange(len(kit_env_ids), device=env.device, dtype=torch.long)
+
+            binding = KitCollectionBinding(
+                size=size,
+                size_idx=size_to_global_idx[size],
+                collection=collection,
+                carrier_idx=body_name_to_idx[carrier_key],
+                planet_idxs=[body_name_to_idx[k] for k in planet_keys],
+                sun_idx=body_name_to_idx[sun_key],
+                global_env_ids=global_ids_t,
+                local_kit_ids=local_ids_t,
+                env_id_to_local=env_id_to_local,
+            )
+            kit_bindings.append(binding)
             self.kit_entries.append(
                 {
                     "size": size,
                     "collection": collection,
-                    "carrier_idx": body_name_to_idx[carrier_key],
-                    "planet_idxs": [body_name_to_idx[k] for k in planet_keys],
-                    "sun_idx": body_name_to_idx[sun_key],
+                    "carrier_idx": binding.carrier_idx,
+                    "planet_idxs": binding.planet_idxs,
+                    "sun_idx": binding.sun_idx,
                     "env_id_to_local": env_id_to_local,
+                    "env_to_local_tensor": env_to_local_t,
                 }
             )
 
@@ -214,58 +253,70 @@ class SunGearSceneSetter(ManagerTermBase):
             )
 
         # Pre-cached constant tensors
-        self.target_tcp_local = torch.tensor(
-            [self.table_center_xy[0], self.table_center_xy[1], self.table_top_z + self.tcp_height_over_table_m],
-            device=env.device,
-            dtype=torch.float32,
-        )
         self.target_wrist_quat = torch.tensor(TOP_DOWN_WRIST_QUAT_XYZW, device=env.device, dtype=torch.float32)
         self.wrist_to_tcp_local = torch.tensor([0.0, 0.0, WRIST_TO_TCP_Z_M], device=env.device, dtype=torch.float32)
+        self._cached_home_arm_q: torch.Tensor | None = None
 
-        # Expose active kit metadata on env for observations, rewards, and debugging
+        # Create and attach the shared GPU runtime state for all MDP terms
+        self.state = SunGearRuntimeState(
+            env=env,
+            robot=self.robot,
+            eef_body_idx=self.eef_body_idx,
+            kit_bindings=kit_bindings,
+            active_size_indices=self.active_size_indices,
+            active_sizes=self.active_sizes,
+        )
+        self.state.curriculum_xy_radius_m = (
+            self.init_curriculum_xy_radius_m if self.use_curriculum_xy_radius else self.carrier_xy_radius_m
+        )
+        env._sun_gear_state = self.state
         env._active_gear_size_indices = self.active_size_indices
         env._active_gear_sizes = self.active_sizes
 
     def _compute_tcp_pos_w(self, env_ids: torch.Tensor) -> torch.Tensor:
         """Return achieved TCP world position ``(B, 3)`` at the slim pink inside-out fingertip center."""
-        eef_pos_w = self.robot.data.body_pos_w.torch[env_ids, self.eef_body_idx]
-        eef_quat_w = self.robot.data.body_quat_w.torch[env_ids, self.eef_body_idx]
+        eef_pos_w = as_torch(self.robot.data.body_pos_w)[env_ids, self.eef_body_idx]
+        eef_quat_w = as_torch(self.robot.data.body_quat_w)[env_ids, self.eef_body_idx]
         offset = self.wrist_to_tcp_local.unsqueeze(0).expand(len(env_ids), -1)
-        return eef_pos_w + math_utils.quat_apply(eef_quat_w, offset)
+        return eef_pos_w + quat_apply_xyzw(eef_quat_w, offset)
 
     def _solve_tcp_ik(
         self,
         env: ManagerBasedEnv,
         env_ids: torch.Tensor,
         target_tcp_w: torch.Tensor,
-        finger_init_rad: float,
+        target_wrist_quat_w: torch.Tensor,
+        finger_angle_rad: float,
+        seed_arm_q: torch.Tensor | None = None,
+        num_iterations: int | None = None,
     ) -> torch.Tensor:
-        """Move UR12e arm so the slim inside-out TCP reaches ``target_tcp_w`` pointing straight down."""
+        """Vectorized DLS IK moving UR12e TCP to ``(target_tcp_w, target_wrist_quat_w)``."""
         num_reset = len(env_ids)
         row_arange = torch.arange(num_reset, device=env.device)
 
-        joint_pos = self.robot.data.default_joint_pos.torch[env_ids].clone()
-        set_finger_joint_pos_robotiq_2f140(joint_pos, row_arange, self.finger_joint_groups, finger_init_rad)
+        joint_pos = as_torch(self.robot.data.default_joint_pos)[env_ids].clone()
+        if seed_arm_q is not None:
+            joint_pos[:, self.arm_joint_ids_tensor] = seed_arm_q
+        set_finger_joint_pos_robotiq_2f140(joint_pos, row_arange, self.finger_joint_groups, finger_angle_rad)
         joint_vel = torch.zeros_like(joint_pos)
         self.robot.write_joint_position_to_sim_index(position=joint_pos, env_ids=env_ids)
         self.robot.write_joint_velocity_to_sim_index(velocity=joint_vel, env_ids=env_ids)
 
-        target_quat = self.target_wrist_quat.unsqueeze(0).expand(num_reset, -1)
-        limits = self.robot.data.joint_pos_limits.torch[env_ids][:, self.arm_joint_ids_tensor, :]
+        limits = as_torch(self.robot.data.joint_pos_limits)[env_ids][:, self.arm_joint_ids_tensor, :]
         joint_min = limits[:, :, 0]
         joint_max = limits[:, :, 1]
         base_dof_offset = int(self.robot.num_base_dofs)
         arm_dof_cols = self.arm_joint_ids_tensor + base_dof_offset
+        n_iters = self.max_ik_iterations if num_iterations is None else int(num_iterations)
 
-        for _ in range(self.max_ik_iterations):
-            eef_pos_w = self.robot.data.body_pos_w.torch[env_ids, self.eef_body_idx]
-            eef_quat_w = self.robot.data.body_quat_w.torch[env_ids, self.eef_body_idx]
+        for _ in range(n_iters):
+            eef_pos_w = as_torch(self.robot.data.body_pos_w)[env_ids, self.eef_body_idx]
+            eef_quat_w = as_torch(self.robot.data.body_quat_w)[env_ids, self.eef_body_idx]
             cur_tcp_w = self._compute_tcp_pos_w(env_ids)
 
             pos_err = target_tcp_w - cur_tcp_w
-            q_err = math_utils.quat_mul(target_quat, math_utils.quat_conjugate(eef_quat_w))
-            q_err = torch.where(q_err[:, 3:4] < 0.0, -q_err, q_err)
-            rot_err = math_utils.axis_angle_from_quat(q_err)
+            q_err = quat_mul_xyzw(target_wrist_quat_w, quat_conj_xyzw(eef_quat_w))
+            rot_err = axis_angle_from_quat_xyzw(q_err)
 
             if (
                 torch.max(torch.linalg.norm(pos_err, dim=-1)).item() < 1.0e-4
@@ -273,7 +324,7 @@ class SunGearSceneSetter(ManagerTermBase):
             ):
                 break
 
-            jacobians = self.robot.data.body_link_jacobian_w.torch
+            jacobians = as_torch(self.robot.data.body_link_jacobian_w)
             j_wrist = jacobians[env_ids, self.jacobi_body_idx][:, :, arm_dof_cols]
             lever_r = cur_tcp_w - eef_pos_w
             j_v = j_wrist[:, 0:3, :] - torch.bmm(_skew_symmetric(lever_r), j_wrist[:, 3:6, :])
@@ -283,14 +334,37 @@ class SunGearSceneSetter(ManagerTermBase):
             dq = _dls_ik_step(j_tcp, delta_pose, damping=self.ik_damping)
             dq = torch.clamp(dq, -self.ik_max_step_rad, self.ik_max_step_rad)
 
-            arm_q = joint_pos[:, self.arm_joint_ids_tensor] + dq
-            arm_q = torch.clamp(arm_q, joint_min, joint_max)
+            arm_q = torch.clamp(joint_pos[:, self.arm_joint_ids_tensor] + dq, joint_min, joint_max)
             joint_pos[:, self.arm_joint_ids_tensor] = arm_q
 
             self.robot.write_joint_position_to_sim_index(position=joint_pos, env_ids=env_ids)
             self.robot.write_joint_velocity_to_sim_index(velocity=joint_vel, env_ids=env_ids)
 
         return joint_pos
+
+    def _ensure_home_arm_q(self, env: ManagerBasedEnv, sample_env_id: torch.Tensor) -> torch.Tensor:
+        """Lazily solve and cache nominal home arm joint vector once after ``sim.reset()``."""
+        if self._cached_home_arm_q is None:
+            env0 = sample_env_id[:1]
+            origin0 = env.scene.env_origins[env0]
+            # Nominal midpoint hover TCP (~36 mm over table)
+            nominal_tcp = origin0 + torch.tensor(
+                [[self.table_center_xy[0], self.table_center_xy[1], self.table_top_z + 0.036]],
+                device=env.device,
+                dtype=torch.float32,
+            )
+            nominal_quat = self.target_wrist_quat.unsqueeze(0)
+            q_full = self._solve_tcp_ik(
+                env,
+                env0,
+                nominal_tcp,
+                nominal_quat,
+                self.inside_grasp_expand_joint_rad,
+                seed_arm_q=None,
+                num_iterations=self.max_ik_iterations,
+            )
+            self._cached_home_arm_q = q_full[0, self.arm_joint_ids_tensor].detach().clone()
+        return self._cached_home_arm_q
 
     def __call__(
         self,
@@ -300,12 +374,18 @@ class SunGearSceneSetter(ManagerTermBase):
         table_center_xy: tuple[float, float] = TABLE_CENTER_XY,
         table_top_z: float = PLATEAU_TOP_Z,
         tcp_height_over_table_m: float = TCP_HEIGHT_OVER_TABLE_M,
+        sun_hover_clearance_range_m: tuple[float, float] = (0.003, 0.008),
         carrier_xy_radius_m: float = CARRIER_XY_RADIUS_M,
-        carrier_yaw_range: tuple[float, float] = (0.0, 0.0),
+        use_curriculum_xy_radius: bool = True,
+        init_curriculum_xy_radius_m: float = 0.002,
+        carrier_yaw_range: tuple[float, float] = (0.0, 0.5 * math.pi),
+        wrist_yaw_init_range: tuple[float, float] = (-0.5 * math.pi, 0.5 * math.pi),
+        table_z_noise_m: float = 0.0015,
         planet_settle_clearance_m: float = 0.0002,
         inside_grasp_init_joint_rad: float = INSIDE_GRASP_INIT_JOINT_RAD,
         inside_grasp_expand_joint_rad: float = INSIDE_GRASP_EXPAND_JOINT_RAD,
         max_ik_iterations: int = 40,
+        warm_ik_iterations: int = 4,
         ik_damping: float = 0.05,
         ik_max_step_rad: float = 0.25,
     ) -> None:
@@ -320,85 +400,136 @@ class SunGearSceneSetter(ManagerTermBase):
         if num_reset == 0:
             return
 
-        # 1. Solve IK so robot TCP is 45 mm over the table at the table center,
-        #    with slim pink fingertips closed inside the Ø 22 mm central bore
-        env_origins = env.scene.env_origins[env_ids]
-        target_tcp_w = env_origins + self.target_tcp_local.unsqueeze(0)
-        joint_pos = self._solve_tcp_ik(env, env_ids, target_tcp_w, self.inside_grasp_init_joint_rad)
-        achieved_tcp_w = self._compute_tcp_pos_w(env_ids)
+        # 0. Harvest completed episode telemetry BEFORE resetting buffers (idempotent)
+        self.state.harvest_completed_episodes(env, env_ids)
 
-        # 2. Sample carrier center uniformly inside a 10 mm radius disk under the TCP,
-        #    plus independent [0, 2*pi) Z-rotations for the 4 planets and the held sun gear
-        r_disk = self.carrier_xy_radius_m * torch.sqrt(torch.rand(num_reset, device=env.device))
+        # 1. Warm-start O(1) DLS IK to hover sun bottom U(3, 8) mm above active kit's planet tops
+        #    with randomized wrist_3_joint yaw (gives full arbitrary tooth phase with zero USD edits)
+        home_arm_q = self._ensure_home_arm_q(env, env_ids)
+        env_origins = env.scene.env_origins[env_ids]
+
+        h_lo, h_hi = self.sun_hover_clearance_range_m
+        hover_clearance = h_lo + (h_hi - h_lo) * torch.rand(num_reset, device=env.device)
+        target_tcp_z = (
+            env_origins[:, 2]
+            + self.table_top_z
+            + self.state.planet_top_z[env_ids]
+            + self.state.gear_half_height[env_ids]
+            + hover_clearance
+        )
+        target_tcp_w = torch.stack(
+            (
+                env_origins[:, 0] + self.table_center_xy[0],
+                env_origins[:, 1] + self.table_center_xy[1],
+                target_tcp_z,
+            ),
+            dim=-1,
+        )
+
+        wy_lo, wy_hi = self.wrist_yaw_init_range
+        wrist_yaw_init = wy_lo + (wy_hi - wy_lo) * torch.rand(num_reset, device=env.device)
+        target_wrist_quat_w = quat_mul_xyzw(
+            quat_from_yaw_xyzw(wrist_yaw_init),
+            self.target_wrist_quat.unsqueeze(0).expand(num_reset, -1),
+        )
+
+        # Warm seed: nominal home arm joints with wrist_3_joint rotated by -wrist_yaw_init
+        # (wrist_3 +Z points down, so delta q6 = -delta_base_yaw)
+        seed_arm_q = home_arm_q.unsqueeze(0).repeat(num_reset, 1)
+        seed_arm_q[:, 5] = seed_arm_q[:, 5] - wrist_yaw_init
+        limits = as_torch(self.robot.data.joint_pos_limits)[env_ids][:, self.arm_joint_ids_tensor, :]
+        seed_arm_q = torch.clamp(seed_arm_q, limits[:, :, 0] + 0.05, limits[:, :, 1] - 0.05)
+
+        joint_pos = self._solve_tcp_ik(
+            env,
+            env_ids,
+            target_tcp_w,
+            target_wrist_quat_w,
+            self.inside_grasp_expand_joint_rad,
+            seed_arm_q=seed_arm_q,
+            num_iterations=self.warm_ik_iterations,
+        )
+
+        # Read achieved wrist pose and compute exact zero-preload D6 sun pose
+        eef_pos_w = as_torch(self.robot.data.body_pos_w)[env_ids, self.eef_body_idx]
+        eef_quat_w = as_torch(self.robot.data.body_quat_w)[env_ids, self.eef_body_idx]
+        mount_pos0 = self.state.mount_local_pos0[env_ids]
+        mount_quat0 = self.state.mount_local_quat0_xyzw[env_ids]
+
+        p_mount_w = eef_pos_w + quat_apply_xyzw(eef_quat_w, mount_pos0)
+        q_mount_w = quat_mul_xyzw(eef_quat_w, mount_quat0)
+        q_mount_w = q_mount_w / torch.linalg.norm(q_mount_w, dim=-1, keepdim=True).clamp(min=1.0e-8)
+
+        zeros = torch.zeros(num_reset, device=env.device, dtype=torch.float32)
+        sun_center_local = torch.stack((zeros, zeros, self.state.gear_half_height[env_ids]), dim=-1)
+        sun_pos_w = p_mount_w - quat_apply_xyzw(q_mount_w, sun_center_local)
+        sun_quat_w = q_mount_w
+
+        # 2. Sample true loose carrier inside the live curriculum disk under p_goal_est_xy
+        xy_rad = self.state.curriculum_xy_radius_m if self.use_curriculum_xy_radius else self.carrier_xy_radius_m
+        r_disk = xy_rad * torch.sqrt(torch.rand(num_reset, device=env.device))
         theta_disk = (2.0 * math.pi) * torch.rand(num_reset, device=env.device)
-        carrier_x = env_origins[:, 0] + self.table_center_xy[0] + r_disk * torch.cos(theta_disk)
-        carrier_y = env_origins[:, 1] + self.table_center_xy[1] + r_disk * torch.sin(theta_disk)
-        carrier_z = env_origins[:, 2] + self.table_top_z
+        est_x = env_origins[:, 0] + self.table_center_xy[0]
+        est_y = env_origins[:, 1] + self.table_center_xy[1]
+        table_z = env_origins[:, 2] + self.table_top_z
+
+        carrier_x = est_x + r_disk * torch.cos(theta_disk)
+        carrier_y = est_y + r_disk * torch.sin(theta_disk)
+        carrier_z = table_z
 
         c_lo, c_hi = self.carrier_yaw_range
         carrier_yaw = c_lo + (c_hi - c_lo) * torch.rand(num_reset, device=env.device)
-        carrier_quat = _quat_from_yaw_xyzw(carrier_yaw)
+        carrier_quat = quat_from_yaw_xyzw(carrier_yaw)
         cos_cy = torch.cos(carrier_yaw)
         sin_cy = torch.sin(carrier_yaw)
 
         planet_yaws = (2.0 * math.pi) * torch.rand((num_reset, 4), device=env.device)
-        sun_yaw = (2.0 * math.pi) * torch.rand(num_reset, device=env.device)
-        sun_quat = _quat_from_yaw_xyzw(sun_yaw)
 
-        # 3. Write poses only for the active kit present in each reset environment (zero side gears)
-        reset_env_list = env_ids.tolist()
+        # 3. Write poses purely on GPU for the active kit in each reset environment
         for entry in self.kit_entries:
             size: GearSize = entry["size"]  # type: ignore[assignment]
             collection: RigidObjectCollection = entry["collection"]  # type: ignore[assignment]
-            env_id_to_local: dict[int, int] = entry["env_id_to_local"]  # type: ignore[assignment]
+            env_to_local_t: torch.Tensor = entry["env_to_local_tensor"]  # type: ignore[assignment]
             c_idx: int = entry["carrier_idx"]  # type: ignore[assignment]
             p_idxs: list[int] = entry["planet_idxs"]  # type: ignore[assignment]
             s_idx: int = entry["sun_idx"]  # type: ignore[assignment]
 
-            row_indices: list[int] = []
-            local_kit_ids: list[int] = []
-            for row_i, eid in enumerate(reset_env_list):
-                loc = env_id_to_local.get(eid)
-                if loc is not None:
-                    row_indices.append(row_i)
-                    local_kit_ids.append(loc)
-
-            if not row_indices:
+            local_ids_all = env_to_local_t[env_ids]
+            mask = local_ids_all >= 0
+            if not bool(mask.any().item()):
                 continue
 
+            rows_t = torch.nonzero(mask, as_tuple=False).squeeze(-1)
+            kit_ids_t = local_ids_all[rows_t]
             spec = GEAR_KITS[size]
-            rows_t = torch.tensor(row_indices, device=env.device, dtype=torch.long)
-            kit_ids_t = torch.tensor(local_kit_ids, device=env.device, dtype=torch.long)
 
             num_bodies = len(collection.body_names)
-            poses = torch.zeros((len(row_indices), num_bodies, 7), device=env.device, dtype=torch.float32)
+            poses = torch.zeros((len(rows_t), num_bodies, 7), device=env.device, dtype=torch.float32)
             poses[:, :, 6] = 1.0  # identity quaternion XYZW
-            vels = torch.zeros((len(row_indices), num_bodies, 6), device=env.device, dtype=torch.float32)
+            vels = torch.zeros((len(rows_t), num_bodies, 6), device=env.device, dtype=torch.float32)
 
-            # Carrier on table within 10 mm disk under TCP
+            # Loose carrier on table inside curriculum disk
             poses[:, c_idx, 0] = carrier_x[rows_t]
             poses[:, c_idx, 1] = carrier_y[rows_t]
             poses[:, c_idx, 2] = carrier_z[rows_t]
             poses[:, c_idx, 3:7] = carrier_quat[rows_t]
 
-            # 4 compatible planets seated on the carrier pegs with randomized Z-rotation
+            # 4 compatible dynamic planets seated on carrier pegs with random yaw
             for k, p_idx in enumerate(p_idxs):
                 px, py = spec.peg_local_xy[k]
                 poses[:, p_idx, 0] = carrier_x[rows_t] + cos_cy[rows_t] * px - sin_cy[rows_t] * py
                 poses[:, p_idx, 1] = carrier_y[rows_t] + sin_cy[rows_t] * px + cos_cy[rows_t] * py
                 poses[:, p_idx, 2] = carrier_z[rows_t] + spec.planet_seat_z_m + self.planet_settle_clearance_m
-                poses[:, p_idx, 3:7] = _quat_from_yaw_xyzw(planet_yaws[rows_t, k])
+                poses[:, p_idx, 3:7] = quat_from_yaw_xyzw(planet_yaws[rows_t, k])
 
-            # Compatible sun gear held from the inside center (middle at TCP) with randomized Z-rotation
-            poses[:, s_idx, 0] = achieved_tcp_w[rows_t, 0]
-            poses[:, s_idx, 1] = achieved_tcp_w[rows_t, 1]
-            poses[:, s_idx, 2] = achieved_tcp_w[rows_t, 2] - spec.gear_half_height_m
-            poses[:, s_idx, 3:7] = sun_quat[rows_t]
+            # Sun gear at exact zero-preload D6 mount pose
+            poses[:, s_idx, 0:3] = sun_pos_w[rows_t]
+            poses[:, s_idx, 3:7] = sun_quat_w[rows_t]
 
             collection.write_body_pose_to_sim_index(body_poses=poses, env_ids=kit_ids_t)
             collection.write_body_velocity_to_sim_index(body_velocities=vels, env_ids=kit_ids_t)
 
-        # 4. Command arm to hold IK pose and expand slim pink fingertips OUTWARD inside the Ø 22 mm bore
+        # 4. Command arm to hold IK pose & fingers visually posed inside bore
         row_arange = torch.arange(num_reset, device=env.device)
         target_joint_pos = joint_pos.clone()
         set_finger_joint_pos_robotiq_2f140(
@@ -406,3 +537,20 @@ class SunGearSceneSetter(ManagerTermBase):
         )
         zero_vel = torch.zeros_like(target_joint_pos)
         _set_robot_targets(self.robot, target_joint_pos, zero_vel, self.all_joint_ids, env_ids)
+
+        # 5. Record fixed pre-contact size-blind goal estimate & loose-carrier reset anchors
+        z_noise = (2.0 * torch.rand(num_reset, device=env.device) - 1.0) * self.table_z_noise_m
+        self.state.p_goal_est_w[env_ids, 0] = est_x
+        self.state.p_goal_est_w[env_ids, 1] = est_y
+        self.state.p_goal_est_w[env_ids, 2] = table_z + NOMINAL_SUN_SEAT_TCP_Z_OVER_TABLE_M + z_noise
+        self.state.p_carrier_init_w[env_ids, 0] = carrier_x
+        self.state.p_carrier_init_w[env_ids, 1] = carrier_y
+        self.state.p_carrier_init_w[env_ids, 2] = carrier_z
+        self.state.yaw_carrier_init[env_ids] = carrier_yaw
+        self.state.wrist_yaw_init[env_ids] = yaw_from_quat_xyzw(q_mount_w)
+        self.state.table_z_w[env_ids] = table_z
+
+        self.state.reset_buffers(env_ids)
+        self.state._gather_sim_bodies()
+        self.state._compute_wrench_and_ema(update_ema=False)
+        self.state.wrench_ema_w[env_ids] = 0.0
