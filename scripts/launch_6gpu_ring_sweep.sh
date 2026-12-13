@@ -45,7 +45,7 @@ RUN_OVERRIDES=(
   "env.actions.cartesian_servo.xy_scale_m=0.0007 env.actions.cartesian_servo.yaw_scale_rad=0.014 env.rewards.axial_engagement.weight=10.0 agent.actor.distribution_cfg.init_std=0.35"
   "env.events.setup_d6_mount_and_friction.params.compliance_scale_range=[2.0,3.0] env.curriculum.carrier_xy_radius.params.promote_threshold=0.85 env.curriculum.carrier_xy_radius.params.min_episodes_between_updates=512 env.curriculum.carrier_xy_radius.params.step_up_m=0.0004"
   "env.actions.cartesian_servo.yaw_scale_rad=0.044 env.events.setup_d6_mount_and_friction.params.planet_peg_damping_range=[0.005,0.025] agent.algorithm.entropy_coef=0.006"
-  "env.events.setup_d6_mount_and_friction.params.compliance_scale_range=[1.2,2.5] env.events.setup_d6_mount_and_friction.params.tooth_mu_range=[0.12,0.45] +env.events.setup_d6_mount_and_friction.params.ecc_xy_m=0.0012 +env.events.setup_d6_mount_and_friction.params.ecc_tilt_rad=0.026 env.events.setup_ring_gear_scene.params.table_z_noise_m=0.0025 env.events.setup_ring_gear_scene.params.corridor_jitter_rad=0.14 env.actions.cartesian_servo.max_delay_steps=3 env.actions.cartesian_servo.max_joint_vel_rad_s=0.25 env.rewards.action_rate.weight=-0.04"
+  "env.events.setup_d6_mount_and_friction.params.compliance_scale_range=[1.2,2.5] env.events.setup_d6_mount_and_friction.params.tooth_mu_range=[0.12,0.45] env.events.setup_d6_mount_and_friction.params.ecc_xy_m=0.0012 env.events.setup_d6_mount_and_friction.params.ecc_tilt_rad=0.026 env.events.setup_ring_gear_scene.params.table_z_noise_m=0.0025 env.events.setup_ring_gear_scene.params.corridor_jitter_rad=0.14 env.actions.cartesian_servo.max_delay_steps=3 env.actions.cartesian_servo.max_joint_vel_rad_s=0.25 env.rewards.action_rate.weight=-0.04"
 )
 
 mkdir -p "$LOG_DIR"

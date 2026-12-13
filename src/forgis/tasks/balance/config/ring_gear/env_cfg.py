@@ -28,6 +28,8 @@ from forgis.assets.gears import GearSize, make_kit_collection_cfg
 from forgis.assets.ur12e_cell import (
     BASE_PLATE_POS,
     BASE_PLATE_SIZE,
+    D6_GRASP_ECC_TILT_RAD,
+    D6_GRASP_ECC_XY_M,
     GROUND_PLANE_Z,
     PLATEAU_POS,
     PLATEAU_SIZE,
@@ -156,6 +158,8 @@ class RingEventCfg:
         func=mdp.setup_ring_gear_d6_mount_and_friction,
         mode="startup",
         params={
+            "ecc_xy_m": D6_GRASP_ECC_XY_M,
+            "ecc_tilt_rad": D6_GRASP_ECC_TILT_RAD,
             "compliance_scale_range": (0.80, 1.40),
             "tooth_mu_range": (0.15, 0.35),
             "table_mu_range": (0.30, 0.65),
