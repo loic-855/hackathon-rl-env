@@ -179,7 +179,7 @@ def make_gear_part_cfg(
     pos: tuple[float, float, float],
     static_friction: float = 0.30,
     dynamic_friction: float = 0.25,
-    sdf_resolution: int = 160,
+    sdf_resolution: int = 128,
     contact_offset: float = 0.0005,
 ) -> RigidObjectCfg:
     """Build a PhysX SDF ``RigidObjectCfg`` for one gear part."""
@@ -196,7 +196,7 @@ def make_gear_part_cfg(
                     max_depenetration_velocity=5.0,
                     linear_damping=0.05,
                     angular_damping=0.05,
-                    solver_position_iteration_count=32,
+                    solver_position_iteration_count=16,
                     solver_velocity_iteration_count=1,
                 ),
             ],
@@ -232,6 +232,7 @@ def make_kit_collection_cfg(
             pos=(sx, sy, staging_z),
             static_friction=0.50,
             dynamic_friction=0.45,
+            sdf_resolution=96,
         ),
     }
     for k, (px, py) in enumerate(spec.peg_local_xy):

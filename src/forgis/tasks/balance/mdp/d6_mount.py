@@ -670,6 +670,26 @@ def setup_sun_gear_d6_mount_and_friction(
     num_envs = state.num_envs
     rng = np.random.default_rng(seed)
 
+    # Guarantee PhysX GPU patch/contact buffers on the USD PhysicsScene fit high env counts (4096 on L40S)
+    patch_cap = max(1 << 18, num_envs * 512)
+    contact_cap = max(1 << 22, num_envs * 2048)
+    pairs_cap = max(1 << 21, num_envs * 2048)
+    stack_bytes = 1 << 28 if num_envs >= 1024 else 1 << 26
+    heap_bytes = 1 << 28 if num_envs >= 1024 else 1 << 26
+    temp_bytes = 1 << 26 if num_envs >= 1024 else 1 << 24
+    for prim in stage.Traverse():
+        if prim.IsA(UsdPhysics.Scene):
+            ps_api = PhysxSchema.PhysxSceneAPI.Apply(prim)
+            ps_api.CreateGpuMaxRigidPatchCountAttr().Set(patch_cap)
+            ps_api.CreateGpuMaxRigidContactCountAttr().Set(contact_cap)
+            ps_api.CreateGpuFoundLostPairsCapacityAttr().Set(pairs_cap)
+            ps_api.CreateGpuFoundLostAggregatePairsCapacityAttr().Set(pairs_cap)
+            ps_api.CreateGpuTotalAggregatePairsCapacityAttr().Set(pairs_cap)
+            ps_api.CreateGpuCollisionStackSizeAttr().Set(stack_bytes)
+            ps_api.CreateGpuHeapCapacityAttr().Set(heap_bytes)
+            ps_api.CreateGpuTempBufferCapacityAttr().Set(temp_bytes)
+            break
+
     # Collect per-env prim paths once across active kits
     env_sun_paths: dict[int, str] = {}
     env_carrier_paths: dict[int, str] = {}
@@ -755,63 +775,64 @@ def setup_sun_gear_d6_mount_and_friction(
     rot_lim_deg = [float(v * _RAD_TO_DEG) for v in D6_MOUNT_ROT_LIMIT_RAD]
     ident_q = Gf.Quatf(1.0, Gf.Vec3f(0.0, 0.0, 0.0))
 
-    for eid, sz, robot_root, wrist_path, sun_path, sun_prim, c_prim, p_prims in env_work:
-        spec = GEAR_KITS[sz]
-        lp0, lq0 = local_pos0[eid], local_quat0[eid]
+    with Sdf.ChangeBlock():
+        for eid, sz, robot_root, wrist_path, sun_path, sun_prim, c_prim, p_prims in env_work:
+            spec = GEAR_KITS[sz]
+            lp0, lq0 = local_pos0[eid], local_quat0[eid]
 
-        # 1. 6-DoF compliant D6 UsdPhysics.Joint (wrist_3_link -> Gear_<size>_Sun)
-        env_prefix = robot_root.rsplit("/Robot", 1)[0]
-        joint = UsdPhysics.Joint.Define(stage, f"{env_prefix}/SunGearCompliantMount")
-        jprim = joint.GetPrim()
-        joint.CreateBody0Rel().SetTargets([Sdf.Path(wrist_path)])
-        joint.CreateBody1Rel().SetTargets([Sdf.Path(sun_path)])
-        joint.CreateLocalPos0Attr().Set(Gf.Vec3f(float(lp0[0]), float(lp0[1]), float(lp0[2])))
-        joint.CreateLocalRot0Attr().Set(
-            Gf.Quatf(float(lq0[3]), Gf.Vec3f(float(lq0[0]), float(lq0[1]), float(lq0[2])))
-        )
-        joint.CreateLocalPos1Attr().Set(Gf.Vec3f(0.0, 0.0, float(spec.gear_half_height_m)))
-        joint.CreateLocalRot1Attr().Set(ident_q)
-        joint.CreateCollisionEnabledAttr().Set(False)
-        joint.CreateBreakForceAttr().Set(1.0e6)
-        joint.CreateBreakTorqueAttr().Set(1.0e6)
-        PhysxSchema.PhysxJointAPI.Apply(jprim)
-
-        for idx, axis in enumerate(lin_axes):
-            lim = UsdPhysics.LimitAPI.Apply(jprim, axis)
-            lim.CreateLowAttr().Set(-float(D6_MOUNT_LIN_LIMIT_M[idx]))
-            lim.CreateHighAttr().Set(float(D6_MOUNT_LIN_LIMIT_M[idx]))
-            drv = UsdPhysics.DriveAPI.Apply(jprim, axis)
-            drv.CreateTypeAttr().Set("force")
-            drv.CreateStiffnessAttr().Set(float(k_lin[eid, idx]))
-            drv.CreateDampingAttr().Set(float(d_lin[eid, idx]))
-            drv.CreateTargetPositionAttr().Set(0.0)
-            drv.CreateTargetVelocityAttr().Set(0.0)
-
-        for idx, axis in enumerate(rot_axes):
-            # USD LimitAPI & DriveAPI rotational units are DEGREES (Nm/deg, Nm*s/deg)
-            lim = UsdPhysics.LimitAPI.Apply(jprim, axis)
-            lim.CreateLowAttr().Set(-rot_lim_deg[idx])
-            lim.CreateHighAttr().Set(rot_lim_deg[idx])
-            drv = UsdPhysics.DriveAPI.Apply(jprim, axis)
-            drv.CreateTypeAttr().Set("force")
-            drv.CreateStiffnessAttr().Set(float(k_rot[eid, idx] * _DEG_TO_RAD))
-            drv.CreateDampingAttr().Set(float(d_rot[eid, idx] * _DEG_TO_RAD))
-            drv.CreateTargetPositionAttr().Set(0.0)
-            drv.CreateTargetVelocityAttr().Set(0.0)
-
-        # 2. Filter collisions between gripper finger links and held sun gear
-        fp_api = UsdPhysics.FilteredPairsAPI.Apply(sun_prim)
-        fp_api.CreateFilteredPairsRel().SetTargets([Sdf.Path(f"{robot_root}/{rel}") for rel in finger_rels])
-
-        # 3. Bind shared tooth & carrier table friction materials
-        t_mat = tooth_mats[int(tooth_buckets[eid])]
-        c_mat = table_mats[int(table_buckets[eid])]
-        UsdShade.MaterialBindingAPI.Apply(sun_prim).Bind(t_mat, UsdShade.Tokens.strongerThanDescendants, "physics")
-        for p_prim in p_prims:
-            UsdShade.MaterialBindingAPI.Apply(p_prim).Bind(
-                t_mat, UsdShade.Tokens.strongerThanDescendants, "physics"
+            # 1. 6-DoF compliant D6 UsdPhysics.Joint (wrist_3_link -> Gear_<size>_Sun)
+            env_prefix = robot_root.rsplit("/Robot", 1)[0]
+            joint = UsdPhysics.Joint.Define(stage, f"{env_prefix}/SunGearCompliantMount")
+            jprim = joint.GetPrim()
+            joint.CreateBody0Rel().SetTargets([Sdf.Path(wrist_path)])
+            joint.CreateBody1Rel().SetTargets([Sdf.Path(sun_path)])
+            joint.CreateLocalPos0Attr().Set(Gf.Vec3f(float(lp0[0]), float(lp0[1]), float(lp0[2])))
+            joint.CreateLocalRot0Attr().Set(
+                Gf.Quatf(float(lq0[3]), Gf.Vec3f(float(lq0[0]), float(lq0[1]), float(lq0[2])))
             )
-        UsdShade.MaterialBindingAPI.Apply(c_prim).Bind(c_mat, UsdShade.Tokens.strongerThanDescendants, "physics")
+            joint.CreateLocalPos1Attr().Set(Gf.Vec3f(0.0, 0.0, float(spec.gear_half_height_m)))
+            joint.CreateLocalRot1Attr().Set(ident_q)
+            joint.CreateCollisionEnabledAttr().Set(False)
+            joint.CreateBreakForceAttr().Set(1.0e6)
+            joint.CreateBreakTorqueAttr().Set(1.0e6)
+            PhysxSchema.PhysxJointAPI.Apply(jprim)
+
+            for idx, axis in enumerate(lin_axes):
+                lim = UsdPhysics.LimitAPI.Apply(jprim, axis)
+                lim.CreateLowAttr().Set(-float(D6_MOUNT_LIN_LIMIT_M[idx]))
+                lim.CreateHighAttr().Set(float(D6_MOUNT_LIN_LIMIT_M[idx]))
+                drv = UsdPhysics.DriveAPI.Apply(jprim, axis)
+                drv.CreateTypeAttr().Set("force")
+                drv.CreateStiffnessAttr().Set(float(k_lin[eid, idx]))
+                drv.CreateDampingAttr().Set(float(d_lin[eid, idx]))
+                drv.CreateTargetPositionAttr().Set(0.0)
+                drv.CreateTargetVelocityAttr().Set(0.0)
+
+            for idx, axis in enumerate(rot_axes):
+                # USD LimitAPI & DriveAPI rotational units are DEGREES (Nm/deg, Nm*s/deg)
+                lim = UsdPhysics.LimitAPI.Apply(jprim, axis)
+                lim.CreateLowAttr().Set(-rot_lim_deg[idx])
+                lim.CreateHighAttr().Set(rot_lim_deg[idx])
+                drv = UsdPhysics.DriveAPI.Apply(jprim, axis)
+                drv.CreateTypeAttr().Set("force")
+                drv.CreateStiffnessAttr().Set(float(k_rot[eid, idx] * _DEG_TO_RAD))
+                drv.CreateDampingAttr().Set(float(d_rot[eid, idx] * _DEG_TO_RAD))
+                drv.CreateTargetPositionAttr().Set(0.0)
+                drv.CreateTargetVelocityAttr().Set(0.0)
+
+            # 2. Filter collisions between gripper finger links and held sun gear
+            fp_api = UsdPhysics.FilteredPairsAPI.Apply(sun_prim)
+            fp_api.CreateFilteredPairsRel().SetTargets([Sdf.Path(f"{robot_root}/{rel}") for rel in finger_rels])
+
+            # 3. Bind shared tooth & carrier table friction materials
+            t_mat = tooth_mats[int(tooth_buckets[eid])]
+            c_mat = table_mats[int(table_buckets[eid])]
+            UsdShade.MaterialBindingAPI.Apply(sun_prim).Bind(t_mat, UsdShade.Tokens.strongerThanDescendants, "physics")
+            for p_prim in p_prims:
+                UsdShade.MaterialBindingAPI.Apply(p_prim).Bind(
+                    t_mat, UsdShade.Tokens.strongerThanDescendants, "physics"
+                )
+            UsdShade.MaterialBindingAPI.Apply(c_prim).Bind(c_mat, UsdShade.Tokens.strongerThanDescendants, "physics")
 
     # Push sampled D6 parameters directly onto GPU runtime state
     state.mount_local_pos0.copy_(torch.as_tensor(local_pos0, device=state.device))
