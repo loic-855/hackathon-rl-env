@@ -895,20 +895,26 @@ def _xyzw_to_gf_quatf(q_xyzw: tuple[float, float, float, float]):
     return Gf.Quatf(float(q_xyzw[3]), Gf.Vec3f(float(q_xyzw[0]), float(q_xyzw[1]), float(q_xyzw[2])))
 
 
-def _set_prim_friction(stage, prim_path: str, static_mu: float, dynamic_mu: float) -> None:
-    """Bind or update a USD physics material's static and dynamic friction on ``prim_path``."""
+def _define_shared_friction_buckets(
+    stage,
+    prefix: str,
+    mu_range: tuple[float, float],
+    num_buckets: int = 8,
+) -> tuple[list[Any], np.ndarray]:
+    """Create ``num_buckets`` shared USD physics materials spanning ``mu_range`` (avoids 24k+ per-body materials)."""
     from pxr import UsdPhysics, UsdShade
 
-    prim = stage.GetPrimAtPath(prim_path)
-    if not prim or not prim.IsValid():
-        return
-    pmat_path = f"{prim_path}/RandPhysMat"
-    pmat = UsdShade.Material.Define(stage, pmat_path)
-    pm_api = UsdPhysics.MaterialAPI.Apply(pmat.GetPrim())
-    pm_api.CreateStaticFrictionAttr().Set(float(static_mu))
-    pm_api.CreateDynamicFrictionAttr().Set(float(dynamic_mu))
-    pm_api.CreateRestitutionAttr().Set(0.0)
-    UsdShade.MaterialBindingAPI.Apply(prim).Bind(pmat, UsdShade.Tokens.strongerThanDescendants, "physics")
+    mus = np.linspace(float(mu_range[0]), float(mu_range[1]), num_buckets, dtype=np.float32)
+    mats: list[Any] = []
+    for i, mu_d in enumerate(mus):
+        mat_path = f"{prefix}_{i}"
+        pmat = UsdShade.Material.Define(stage, mat_path)
+        pm_api = UsdPhysics.MaterialAPI.Apply(pmat.GetPrim())
+        pm_api.CreateStaticFrictionAttr().Set(float(mu_d + 0.05))
+        pm_api.CreateDynamicFrictionAttr().Set(float(mu_d))
+        pm_api.CreateRestitutionAttr().Set(0.0)
+        mats.append(pmat)
+    return mats, mus
 
 
 def setup_sun_gear_d6_mount_and_friction(
@@ -921,20 +927,23 @@ def setup_sun_gear_d6_mount_and_friction(
     compliance_scale_range: tuple[float, float] = (0.70, 1.30),
     tooth_mu_range: tuple[float, float] = (0.15, 0.35),
     table_mu_range: tuple[float, float] = (0.35, 0.65),
+    num_friction_buckets: int = 8,
     seed: int = 42,
 ) -> None:
     """Startup event (``mode="startup"``) authoring per-env D6 mounts, bore collision filters, and friction DR.
 
     Runs ONCE after ``InteractiveScene`` clones all envs and BEFORE ``sim.reset()`` initializes PhysX.
+    Uses O(1) relative path templates (resolved once on env 0), shared friction bucket materials,
+    and ``Sdf.ChangeBlock`` so 4096-env startup completes in seconds.
     """
     import isaaclab.sim as sim_utils
-    from pxr import Gf, PhysxSchema, Sdf, UsdPhysics
+    from pxr import Gf, PhysxSchema, Sdf, UsdPhysics, UsdShade
 
     stage = sim_utils.get_current_stage()
     num_envs = int(env.num_envs)
     rng = np.random.default_rng(seed)
 
-    # Discover which kit size lives in each environment
+    # Discover which kit size lives in each environment (one pass per active kit size)
     env_size: list[GearSize] = [GEAR_SIZES[0]] * num_envs
     env_sun_paths: dict[int, str] = {}
     env_carrier_paths: dict[int, str] = {}
@@ -963,13 +972,35 @@ def setup_sun_gear_d6_mount_and_friction(
                 if m is not None:
                     env_planet_paths[int(m.group(1))].append(p)
 
-    # Locate wrist_3_link prim path per env
+    # Locate robot roots once and resolve wrist_3_link + finger link relative suffixes ONCE on env 0
     robot_root_paths = sim_utils.find_matching_prim_paths(env.scene["robot"].cfg.prim_path)
     env_robot_roots: dict[int, str] = {}
     for rp in robot_root_paths:
         m = _ENV_INDEX_RE.search(rp)
         if m is not None:
             env_robot_roots[int(m.group(1))] = rp
+
+    sample_root = env_robot_roots.get(0) or (next(iter(env_robot_roots.values())) if env_robot_roots else None)
+    wrist_rel_suffix = "wrist_3_link"
+    finger_rel_suffixes: list[str] = []
+    if sample_root is not None:
+        if not stage.GetPrimAtPath(f"{sample_root}/wrist_3_link").IsValid():
+            candidates = sim_utils.find_matching_prim_paths(f"{sample_root}/.*/wrist_3_link")
+            if candidates:
+                wrist_rel_suffix = candidates[0][len(sample_root) + 1 :]
+        for fname in ROBOTIQ_FINGER_LINK_NAMES:
+            for rel in (f"ee_link/{fname}", fname):
+                if stage.GetPrimAtPath(f"{sample_root}/{rel}").IsValid():
+                    finger_rel_suffixes.append(rel)
+                    break
+
+    # Pre-create 8 shared tooth friction materials + 8 shared carrier/table friction materials (16 total vs 24k+)
+    tooth_mats, tooth_mus = _define_shared_friction_buckets(
+        stage, "/World/ForgisPhysMats/ToothMu", tooth_mu_range, num_buckets=num_friction_buckets
+    )
+    table_mats, table_mus = _define_shared_friction_buckets(
+        stage, "/World/ForgisPhysMats/TableMu", table_mu_range, num_buckets=num_friction_buckets
+    )
 
     local_pos0_arr = np.zeros((num_envs, 3), dtype=np.float32)
     local_quat0_arr = np.zeros((num_envs, 4), dtype=np.float32)
@@ -984,112 +1015,125 @@ def setup_sun_gear_d6_mount_and_friction(
     lin_axes = ("transX", "transY", "transZ")
     rot_axes = ("rotX", "rotY", "rotZ")
 
+    # Pre-fetch existing prim handles before entering Sdf.ChangeBlock
+    env_work: list[tuple[int, GearSize, str, str, Any, Any, list[Any]]] = []
     for eid in range(num_envs):
-        spec = GEAR_KITS[env_size[eid]]
         robot_root = env_robot_roots.get(eid)
         sun_path = env_sun_paths.get(eid)
         if robot_root is None or sun_path is None:
             continue
-
-        # Resolve wrist_3_link prim path
-        wrist_path = f"{robot_root}/wrist_3_link"
-        if not stage.GetPrimAtPath(wrist_path).IsValid():
-            candidates = sim_utils.find_matching_prim_paths(f"{robot_root}/.*/wrist_3_link")
-            if candidates:
-                wrist_path = candidates[0]
-
-        # Sample static per-env grasp eccentricity, tilt, compliance, and friction
-        ex = float(rng.uniform(-ecc_xy_m, ecc_xy_m))
-        ey = float(rng.uniform(-ecc_xy_m, ecc_xy_m))
-        ez = float(rng.uniform(-ecc_z_m, ecc_z_m))
-        tx = float(rng.uniform(-ecc_tilt_rad, ecc_tilt_rad))
-        ty = float(rng.uniform(-ecc_tilt_rad, ecc_tilt_rad))
-        c_scale = float(rng.uniform(compliance_scale_range[0], compliance_scale_range[1]))
-
-        l_pos0, l_quat0 = compute_d6_mount_local_frame_xyzw(
-            ecc_xy_m=(ex, ey),
-            ecc_z_m=ez,
-            tilt_xy_rad=(tx, ty),
-            wrist_to_tcp_z_m=WRIST_TO_TCP_Z_M,
-        )
-        k_lin = np.asarray(D6_MOUNT_LIN_STIFFNESS_N_M, dtype=np.float64) * c_scale
-        d_lin = np.asarray(D6_MOUNT_LIN_DAMPING_NS_M, dtype=np.float64) * math.sqrt(c_scale)
-        k_rot = np.asarray(D6_MOUNT_ROT_STIFFNESS_NM_RAD, dtype=np.float64) * c_scale
-        d_rot = np.asarray(D6_MOUNT_ROT_DAMPING_NMS_RAD, dtype=np.float64) * math.sqrt(c_scale)
-
-        local_pos0_arr[eid] = l_pos0
-        local_quat0_arr[eid] = l_quat0
-        k_lin_arr[eid] = k_lin
-        d_lin_arr[eid] = d_lin
-        k_rot_arr[eid] = k_rot
-        d_rot_arr[eid] = d_rot
-
-        # 1. Author 6-DoF compliant D6 UsdPhysics.Joint (wrist_3_link -> Gear_<size>_Sun)
-        env_prefix = robot_root.rsplit("/Robot", 1)[0]
-        joint_path = f"{env_prefix}/SunGearCompliantMount"
-        joint = UsdPhysics.Joint.Define(stage, joint_path)
-        jprim = joint.GetPrim()
-        joint.CreateBody0Rel().SetTargets([Sdf.Path(wrist_path)])
-        joint.CreateBody1Rel().SetTargets([Sdf.Path(sun_path)])
-        joint.CreateLocalPos0Attr().Set(Gf.Vec3f(*l_pos0))
-        joint.CreateLocalRot0Attr().Set(_xyzw_to_gf_quatf(l_quat0))
-        joint.CreateLocalPos1Attr().Set(Gf.Vec3f(0.0, 0.0, float(spec.gear_half_height_m)))
-        joint.CreateLocalRot1Attr().Set(Gf.Quatf(1.0, Gf.Vec3f(0.0, 0.0, 0.0)))
-        joint.CreateCollisionEnabledAttr().Set(False)
-        joint.CreateBreakForceAttr().Set(1.0e6)
-        joint.CreateBreakTorqueAttr().Set(1.0e6)
-        PhysxSchema.PhysxJointAPI.Apply(jprim)
-
-        for idx, axis_name in enumerate(lin_axes):
-            lim = UsdPhysics.LimitAPI.Apply(jprim, axis_name)
-            lim.CreateLowAttr().Set(-float(D6_MOUNT_LIN_LIMIT_M[idx]))
-            lim.CreateHighAttr().Set(float(D6_MOUNT_LIN_LIMIT_M[idx]))
-            drv = UsdPhysics.DriveAPI.Apply(jprim, axis_name)
-            drv.CreateTypeAttr().Set("force")
-            drv.CreateStiffnessAttr().Set(float(k_lin[idx]))
-            drv.CreateDampingAttr().Set(float(d_lin[idx]))
-            drv.CreateTargetPositionAttr().Set(0.0)
-            drv.CreateTargetVelocityAttr().Set(0.0)
-
-        for idx, axis_name in enumerate(rot_axes):
-            # USD LimitAPI & DriveAPI rotational units are DEGREES (Nm/deg, Nm*s/deg)!
-            lim_deg = float(D6_MOUNT_ROT_LIMIT_RAD[idx] * _RAD_TO_DEG)
-            lim = UsdPhysics.LimitAPI.Apply(jprim, axis_name)
-            lim.CreateLowAttr().Set(-lim_deg)
-            lim.CreateHighAttr().Set(lim_deg)
-            drv = UsdPhysics.DriveAPI.Apply(jprim, axis_name)
-            drv.CreateTypeAttr().Set("force")
-            drv.CreateStiffnessAttr().Set(float(k_rot[idx] * _DEG_TO_RAD))
-            drv.CreateDampingAttr().Set(float(d_rot[idx] * _DEG_TO_RAD))
-            drv.CreateTargetPositionAttr().Set(0.0)
-            drv.CreateTargetVelocityAttr().Set(0.0)
-
-        # 2. Filter collisions between all gripper finger links and the held sun gear
         sun_prim = stage.GetPrimAtPath(sun_path)
-        if sun_prim and sun_prim.IsValid():
-            filtered_targets: list[Sdf.Path] = []
-            for fname in ROBOTIQ_FINGER_LINK_NAMES:
-                for cand in (f"{robot_root}/ee_link/{fname}", f"{robot_root}/{fname}"):
-                    if stage.GetPrimAtPath(cand).IsValid():
-                        filtered_targets.append(Sdf.Path(cand))
-            if filtered_targets:
+        c_path = env_carrier_paths.get(eid)
+        c_prim = stage.GetPrimAtPath(c_path) if c_path is not None else None
+        p_prims = [stage.GetPrimAtPath(p) for p in env_planet_paths.get(eid, [])]
+        env_work.append((eid, env_size[eid], robot_root, sun_path, sun_prim, c_prim, p_prims))
+
+    # Pre-sample all per-env random parameters in vectorized NumPy
+    ecc_xy_all = rng.uniform(-ecc_xy_m, ecc_xy_m, size=(num_envs, 2))
+    ecc_z_all = rng.uniform(-ecc_z_m, ecc_z_m, size=(num_envs,))
+    tilt_all = rng.uniform(-ecc_tilt_rad, ecc_tilt_rad, size=(num_envs, 2))
+    c_scale_all = rng.uniform(compliance_scale_range[0], compliance_scale_range[1], size=(num_envs,))
+    tooth_bucket_all = rng.integers(0, len(tooth_mats), size=(num_envs,))
+    table_bucket_all = rng.integers(0, len(table_mats), size=(num_envs,))
+
+    base_k_lin = np.asarray(D6_MOUNT_LIN_STIFFNESS_N_M, dtype=np.float64)
+    base_d_lin = np.asarray(D6_MOUNT_LIN_DAMPING_NS_M, dtype=np.float64)
+    base_k_rot = np.asarray(D6_MOUNT_ROT_STIFFNESS_NM_RAD, dtype=np.float64)
+    base_d_rot = np.asarray(D6_MOUNT_ROT_DAMPING_NMS_RAD, dtype=np.float64)
+    rot_lim_deg = [float(v * _RAD_TO_DEG) for v in D6_MOUNT_ROT_LIMIT_RAD]
+    ident_q = Gf.Quatf(1.0, Gf.Vec3f(0.0, 0.0, 0.0))
+
+    with Sdf.ChangeBlock():
+        for eid, sz, robot_root, sun_path, sun_prim, c_prim, p_prims in env_work:
+            spec = GEAR_KITS[sz]
+            wrist_path = f"{robot_root}/{wrist_rel_suffix}"
+            c_scale = float(c_scale_all[eid])
+            sqrt_c = math.sqrt(c_scale)
+
+            l_pos0, l_quat0 = compute_d6_mount_local_frame_xyzw(
+                ecc_xy_m=(float(ecc_xy_all[eid, 0]), float(ecc_xy_all[eid, 1])),
+                ecc_z_m=float(ecc_z_all[eid]),
+                tilt_xy_rad=(float(tilt_all[eid, 0]), float(tilt_all[eid, 1])),
+                wrist_to_tcp_z_m=WRIST_TO_TCP_Z_M,
+            )
+            k_lin = base_k_lin * c_scale
+            d_lin = base_d_lin * sqrt_c
+            k_rot = base_k_rot * c_scale
+            d_rot = base_d_rot * sqrt_c
+
+            local_pos0_arr[eid] = l_pos0
+            local_quat0_arr[eid] = l_quat0
+            k_lin_arr[eid] = k_lin
+            d_lin_arr[eid] = d_lin
+            k_rot_arr[eid] = k_rot
+            d_rot_arr[eid] = d_rot
+
+            # 1. Author 6-DoF compliant D6 UsdPhysics.Joint (wrist_3_link -> Gear_<size>_Sun)
+            env_prefix = robot_root.rsplit("/Robot", 1)[0]
+            joint_path = f"{env_prefix}/SunGearCompliantMount"
+            joint = UsdPhysics.Joint.Define(stage, joint_path)
+            jprim = joint.GetPrim()
+            joint.CreateBody0Rel().SetTargets([Sdf.Path(wrist_path)])
+            joint.CreateBody1Rel().SetTargets([Sdf.Path(sun_path)])
+            joint.CreateLocalPos0Attr().Set(Gf.Vec3f(*l_pos0))
+            joint.CreateLocalRot0Attr().Set(_xyzw_to_gf_quatf(l_quat0))
+            joint.CreateLocalPos1Attr().Set(Gf.Vec3f(0.0, 0.0, float(spec.gear_half_height_m)))
+            joint.CreateLocalRot1Attr().Set(ident_q)
+            joint.CreateCollisionEnabledAttr().Set(False)
+            joint.CreateBreakForceAttr().Set(1.0e6)
+            joint.CreateBreakTorqueAttr().Set(1.0e6)
+            PhysxSchema.PhysxJointAPI.Apply(jprim)
+
+            for idx, axis_name in enumerate(lin_axes):
+                lim = UsdPhysics.LimitAPI.Apply(jprim, axis_name)
+                lim.CreateLowAttr().Set(-float(D6_MOUNT_LIN_LIMIT_M[idx]))
+                lim.CreateHighAttr().Set(float(D6_MOUNT_LIN_LIMIT_M[idx]))
+                drv = UsdPhysics.DriveAPI.Apply(jprim, axis_name)
+                drv.CreateTypeAttr().Set("force")
+                drv.CreateStiffnessAttr().Set(float(k_lin[idx]))
+                drv.CreateDampingAttr().Set(float(d_lin[idx]))
+                drv.CreateTargetPositionAttr().Set(0.0)
+                drv.CreateTargetVelocityAttr().Set(0.0)
+
+            for idx, axis_name in enumerate(rot_axes):
+                # USD LimitAPI & DriveAPI rotational units are DEGREES (Nm/deg, Nm*s/deg)!
+                lim = UsdPhysics.LimitAPI.Apply(jprim, axis_name)
+                lim.CreateLowAttr().Set(-rot_lim_deg[idx])
+                lim.CreateHighAttr().Set(rot_lim_deg[idx])
+                drv = UsdPhysics.DriveAPI.Apply(jprim, axis_name)
+                drv.CreateTypeAttr().Set("force")
+                drv.CreateStiffnessAttr().Set(float(k_rot[idx] * _DEG_TO_RAD))
+                drv.CreateDampingAttr().Set(float(d_rot[idx] * _DEG_TO_RAD))
+                drv.CreateTargetPositionAttr().Set(0.0)
+                drv.CreateTargetVelocityAttr().Set(0.0)
+
+            # 2. Filter collisions between gripper finger links and held sun gear
+            if sun_prim and sun_prim.IsValid() and finger_rel_suffixes:
+                filtered_targets = [Sdf.Path(f"{robot_root}/{rel}") for rel in finger_rel_suffixes]
                 fp_api = UsdPhysics.FilteredPairsAPI.Apply(sun_prim)
                 fp_api.CreateFilteredPairsRel().SetTargets(filtered_targets)
 
-        # 3. Domain-randomize gear tooth friction and loose-carrier table friction per env
-        mu_tooth_d = float(rng.uniform(tooth_mu_range[0], tooth_mu_range[1]))
-        mu_tooth_s = mu_tooth_d + 0.05
-        mu_table_d = float(rng.uniform(table_mu_range[0], table_mu_range[1]))
-        mu_table_s = mu_table_d + 0.05
-        tooth_mu_arr[eid] = mu_tooth_d
-        table_mu_arr[eid] = mu_table_d
+            # 3. Bind shared tooth & loose-carrier table friction bucket materials
+            tb_idx = int(tooth_bucket_all[eid])
+            cb_idx = int(table_bucket_all[eid])
+            tooth_mu_arr[eid] = tooth_mus[tb_idx]
+            table_mu_arr[eid] = table_mus[cb_idx]
+            t_mat = tooth_mats[tb_idx]
+            c_mat = table_mats[cb_idx]
 
-        _set_prim_friction(stage, sun_path, mu_tooth_s, mu_tooth_d)
-        for p_path in env_planet_paths.get(eid, []):
-            _set_prim_friction(stage, p_path, mu_tooth_s, mu_tooth_d)
-        c_path = env_carrier_paths.get(eid)
-        if c_path is not None:
-            _set_prim_friction(stage, c_path, mu_table_s, mu_table_d)
+            if sun_prim and sun_prim.IsValid():
+                UsdShade.MaterialBindingAPI.Apply(sun_prim).Bind(
+                    t_mat, UsdShade.Tokens.strongerThanDescendants, "physics"
+                )
+            for p_prim in p_prims:
+                if p_prim and p_prim.IsValid():
+                    UsdShade.MaterialBindingAPI.Apply(p_prim).Bind(
+                        t_mat, UsdShade.Tokens.strongerThanDescendants, "physics"
+                    )
+            if c_prim and c_prim.IsValid():
+                UsdShade.MaterialBindingAPI.Apply(c_prim).Bind(
+                    c_mat, UsdShade.Tokens.strongerThanDescendants, "physics"
+                )
 
     startup_params = {
         "local_pos0": local_pos0_arr,
