@@ -35,6 +35,7 @@ from .rewards import (  # noqa: F401
     pre_mesh_hover,
     seated_hold_bonus,
     sun_tilt_and_planet_lift_penalty,
+    time_penalty,
     xy_pocket_align,
 )
 from .terminations import carrier_pushed_away, force_abort, planet_dislodged, seated_success  # noqa: F401

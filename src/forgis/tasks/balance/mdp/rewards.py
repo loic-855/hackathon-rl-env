@@ -81,3 +81,8 @@ def sun_tilt_and_planet_lift_penalty(
     tilt_excess = (sin_tilt - math.sin(math.radians(tilt_deadband_deg))).clamp(min=0.0)
     lift_excess = (s.planet_lift_m - lift_deadband_m).clamp(min=0.0)
     return (tilt_excess * 10.0).square() + (lift_excess / 0.003).square().sum(dim=-1)
+
+
+def time_penalty(env: ManagerBasedRLEnv) -> torch.Tensor:
+    """Constant per-step term (use negative weight to penalize hovering and reward fast seating)."""
+    return torch.ones(env.num_envs, device=env.device)

@@ -23,11 +23,14 @@ from isaaclab.managers import TerminationTermCfg as DoneTerm
 from isaaclab.scene import InteractiveSceneCfg
 from isaaclab.sim import SimulationCfg
 from isaaclab.utils import configclass
+from isaaclab_physx.physics.physx_manager_cfg import PhysxCfg
 
 from forgis.assets.gears import GearSize, make_kit_collection_cfg
 from forgis.assets.ur12e_cell import (
     BASE_PLATE_POS,
     BASE_PLATE_SIZE,
+    D6_GRASP_ECC_TILT_RAD,
+    D6_GRASP_ECC_XY_M,
     GROUND_PLANE_Z,
     INSIDE_GRASP_EXPAND_JOINT_RAD,
     PLATEAU_POS,
@@ -156,9 +159,12 @@ class EventCfg:
         func=mdp.setup_sun_gear_d6_mount_and_friction,
         mode="startup",
         params={
+            "ecc_xy_m": D6_GRASP_ECC_XY_M,
+            "ecc_tilt_rad": D6_GRASP_ECC_TILT_RAD,
             "compliance_scale_range": (0.70, 1.30),
             "tooth_mu_range": (0.15, 0.35),
             "table_mu_range": (0.35, 0.65),
+            "planet_peg_damping_range": (0.015, 0.060),
         },
     )
 
@@ -199,6 +205,7 @@ class RewardsCfg:
     )
     action_rate = RewTerm(func=mdp.action_rate_l2, weight=-0.015)
     action_l2 = RewTerm(func=mdp.action_l2, weight=-0.002)
+    time_penalty = RewTerm(func=mdp.time_penalty, weight=0.0)
 
 
 @configclass
@@ -238,7 +245,20 @@ class BalanceEnvCfg(ManagerBasedRLEnvCfg):
 
     decimation: int = 6
     episode_length_s: float = 8.0
-    sim: SimulationCfg = SimulationCfg(dt=1.0 / 120.0, render_interval=6)
+    sim: SimulationCfg = SimulationCfg(
+        dt=1.0 / 120.0,
+        render_interval=6,
+        physics=PhysxCfg(
+            gpu_max_rigid_patch_count=1 << 20,  # 1,048,576 patches
+            gpu_max_rigid_contact_count=1 << 23,  # 8,388,608 contacts
+            gpu_collision_stack_size=1 << 29,  # 512 MB (fits 24 GB A10G)
+            gpu_found_lost_pairs_capacity=1 << 23,
+            gpu_found_lost_aggregate_pairs_capacity=1 << 25,
+            gpu_total_aggregate_pairs_capacity=1 << 22,
+            gpu_heap_capacity=1 << 28,  # 256 MB
+            gpu_temp_buffer_capacity=1 << 26,  # 64 MB
+        ),
+    )
     scene: BalanceSceneCfg = BalanceSceneCfg(num_envs=1, env_spacing=5.0)
     actions: ActionsCfg = ActionsCfg()
     observations: ObservationsCfg = ObservationsCfg()
@@ -251,19 +271,3 @@ class BalanceEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.render_interval = self.decimation
         self.viewer.eye = SUN_GEAR_VIEWER_EYE
         self.viewer.lookat = SUN_GEAR_VIEWER_LOOKAT
-
-        # Configure PhysX GPU memory capacities BEFORE launch_simulation() creates PxScene (sized for 4096 envs on L40S)
-        physx = getattr(self.sim, "physx", None) or getattr(self.sim, "physics_cfg", None)
-        if physx is not None:
-            for attr, val in (
-                ("gpu_max_rigid_patch_count", 1 << 21),  # 2,097,152 patches (>3x 638k peak)
-                ("gpu_max_rigid_contact_count", 1 << 24),  # 16,777,216 contacts
-                ("gpu_collision_stack_size", 1 << 30),  # 1 GB (>2.5x 399 MB peak; ~2% of 48 GB L40S)
-                ("gpu_found_lost_pairs_capacity", 1 << 23),
-                ("gpu_found_lost_aggregate_pairs_capacity", 1 << 23),
-                ("gpu_total_aggregate_pairs_capacity", 1 << 23),
-                ("gpu_heap_capacity", 1 << 29),  # 512 MB
-                ("gpu_temp_buffer_capacity", 1 << 27),  # 128 MB
-            ):
-                if hasattr(physx, attr):
-                    setattr(physx, attr, val)
